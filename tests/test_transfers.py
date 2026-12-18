@@ -48,6 +48,9 @@ class MemoryCloud:
     def download_url(self, docid):
         return f"https://example.test/{docid}"
 
+    def delete_file(self, docid):
+        del self.objects[docid]
+
     def quota(self):
         return {"allocated": 10 * 1024**3, "used": 1024**2}
 
@@ -212,7 +215,7 @@ class TransferTests(unittest.TestCase):
         crypto.decrypt_file_using_header(stored, output, header)
         self.assertEqual(output.read_bytes(), b"edit" + self.plain[4:])
 
-    def test_real_winfsp_mount_badges_and_keeps_names(self):
+    def test_real_winfsp_encryption_status_and_file_names(self):
         import ctypes
         mask = ctypes.windll.kernel32.GetLogicalDrives()
         mount = next(f"{chr(65 + i)}:" for i in range(25, 4, -1) if not (mask & (1 << i)))
@@ -233,12 +236,17 @@ class TransferTests(unittest.TestCase):
                               reject_irp_prior_to_transact0=0)
         drive.start()
         self.addCleanup(drive.stop)
+
+        ordinary = point / "original.txt"
+        ordinary.write_bytes(self.plain)
+        self.assertFalse(ordinary.stat().st_file_attributes & fs.CIPHER_ATTRIBUTE)
         self.keys.set_upload(True, self.key.id)
         plain = point / "copied.txt"
         plain.write_bytes(self.plain)
         payload = self.api.objects["Home/copied.txt"][1]
         self.assertEqual(plain.read_bytes(), self.plain)
         self.assertTrue(plain.stat().st_file_attributes & fs.CIPHER_ATTRIBUTE)
+        self.assertFalse(plain.stat().st_file_attributes & fs.LOCKED_ATTRIBUTE)
         with plain.open("wb") as out:
             out.write(self.plain[::-1])
             out.flush()
@@ -258,7 +266,10 @@ class TransferTests(unittest.TestCase):
         unknown = ops._resolve("\\preserved.txt")
         self.assertTrue(unknown.attributes() & fs.CIPHER_ATTRIBUTE)
         self.assertIsNone(unknown.cipher_match)
+        self.assertTrue((point / "preserved.txt").stat().st_file_attributes & fs.LOCKED_ATTRIBUTE)
         self.assertEqual(ops.read(ops.open("\\preserved.txt", 0, 0), 0, len(payload)), payload)
+        (point / "preserved.txt").unlink()
+        self.assertNotIn("Home/preserved.txt", self.api.objects)
 
 
 if __name__ == "__main__":

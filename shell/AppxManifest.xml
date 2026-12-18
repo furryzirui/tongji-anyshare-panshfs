@@ -6,7 +6,7 @@
          xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          IgnorableNamespaces="uap com desktop4 desktop5 rescap">
-  <Identity Name="PanshFS.Explorer" Publisher="CN=PanshFS Local Test" Version="0.3.0.3" ProcessorArchitecture="x64" />
+  <Identity Name="PanshFS.Explorer" Publisher="CN=PanshFS Local Test" Version="0.3.1.1" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>PanshFS</DisplayName>
     <PublisherDisplayName>PanshFS</PublisherDisplayName>
@@ -27,24 +27,17 @@
         <com:Extension Category="windows.comServer">
           <com:ComServer>
             <com:SurrogateServer DisplayName="PanshFS">
-              <com:Class Id="db00d7d7-6c64-422c-94b2-d22838d14b24" Path="PanshExplorer.dll" ThreadingModel="STA" />
-              <com:Class Id="8ac8b16c-a603-4419-8135-4adfaffd9ff2" Path="PanshExplorer.dll" ThreadingModel="STA" />
-              <com:Class Id="6bdb24c0-352f-4ef7-b67f-f4271272d863" Path="PanshExplorer.dll" ThreadingModel="STA" />
-              <com:Class Id="04c78a3a-26ce-463c-bc3d-cd387b1e157f" Path="PanshExplorer.dll" ThreadingModel="STA" />
+              <com:Class Id="e99d8637-c74e-4f8f-9af7-eae4b30fb5ae" Path="PanshExplorer.dll" ThreadingModel="STA" />
             </com:SurrogateServer>
           </com:ComServer>
         </com:Extension>
         <desktop4:Extension Category="windows.fileExplorerContextMenus">
           <desktop4:FileExplorerContextMenus>
             <desktop5:ItemType Type="*">
-              <desktop5:Verb Id="PanshEncrypt" Clsid="db00d7d7-6c64-422c-94b2-d22838d14b24" />
-              <desktop5:Verb Id="PanshDecrypt" Clsid="8ac8b16c-a603-4419-8135-4adfaffd9ff2" />
-              <desktop5:Verb Id="PanshSettings" Clsid="6bdb24c0-352f-4ef7-b67f-f4271272d863" />
-              <desktop5:Verb Id="PanshShare" Clsid="04c78a3a-26ce-463c-bc3d-cd387b1e157f" />
+              <desktop5:Verb Id="PanshFS" Clsid="e99d8637-c74e-4f8f-9af7-eae4b30fb5ae" />
             </desktop5:ItemType>
             <desktop5:ItemType Type="Directory">
-              <desktop5:Verb Id="PanshSettings" Clsid="6bdb24c0-352f-4ef7-b67f-f4271272d863" />
-              <desktop5:Verb Id="PanshShare" Clsid="04c78a3a-26ce-463c-bc3d-cd387b1e157f" />
+              <desktop5:Verb Id="PanshFS" Clsid="e99d8637-c74e-4f8f-9af7-eae4b30fb5ae" />
             </desktop5:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>

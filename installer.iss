@@ -1,136 +1,162 @@
-﻿; PanshFS installer (Inno Setup 6)
-; Build online:  ISCC.exe installer.iss
-; Build offline: ISCC.exe /DBundleWinFsp=1 installer.iss
-
-#ifndef BundleWinFsp
-  #define BundleWinFsp 0
-#endif
-
-#if BundleWinFsp
-  #define SetupName "PanshFS-Setup-Offline"
-#else
-  #define SetupName "PanshFS-Setup-Online"
-#endif
-
-#define AppVersion "0.2.0"
-#define WinFspUrl "https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi"
-#define WinFspSha "36CE01F9EEDBBE6842B7FB4BEDC79D7D4F71983E8ACEB6877B46A07B331C7E19"
+; Offline Windows 11 x64 preview installer.
+#define AppVersion "0.3.1"
 
 [Setup]
-AppId={{B2F4A1D6-9C3E-4F7A-8D21-6E5B0C9A3F18}
-AppName=PanshFS
+AppId={{630D8EF1-0529-40EA-BC61-B4CB2FC5EA75}
+AppName=PanshFS 测试版
 AppVersion={#AppVersion}
 AppPublisher=PanshFS contributors
-AppPublisherURL=https://github.com/fibriformSyrup/tongji-anyshare-panshfs
-DefaultDirName={localappdata}\Programs\PanshFS
-DefaultGroupName=PanshFS
+AppPublisherURL=https://github.com/furryzirui/tongji-anyshare-panshfs
+DefaultDirName={localappdata}\Programs\PanshFS Test
+DefaultGroupName=PanshFS 测试版
+DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.22000
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
 OutputDir=dist
-OutputBaseFilename={#SetupName}
+OutputBaseFilename=PanshFS-Setup-{#AppVersion}-Preview-x64
 SetupIconFile=panshfs.ico
 UninstallDisplayIcon={app}\PanshFS.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-AppMutex=PanshFS_Tray
-CloseApplications=yes
+CloseApplications=no
 RestartApplications=no
 LicenseFile=LICENSE
 InfoBeforeFile=THIRD-PARTY-NOTICES.md
-VersionInfoVersion=0.2.0.0
+VersionInfoVersion={#AppVersion}.0
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "installer-languages\ChineseSimplified.isl"
-Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"; Flags: unchecked
-Name: "autostart"; Description: "登录时自动启动 PanshFS（托盘）"; GroupDescription: "启动:"
+Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
+Name: "autostart"; Description: "登录 Windows 时启动 PanshFS 测试版"
 
 [Files]
-Source: "dist\PanshFS\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-#if BundleWinFsp
+Source: "dist\explorer\setup-machine.ps1"; DestDir: "{app}\explorer"; Flags: ignoreversion
+Source: "dist\explorer\setup-user.ps1"; DestDir: "{app}\explorer"; Flags: ignoreversion
+Source: "dist\explorer\stop-preview.ps1"; DestDir: "{app}\explorer"; Flags: ignoreversion
+Source: "dist\explorer\PanshFS-LocalTest.cer"; DestDir: "{app}\explorer"; Flags: ignoreversion
+Source: "dist\explorer\PanshFS.Explorer.msix"; DestDir: "{app}\explorer"; Flags: ignoreversion
+Source: "dist\explorer\PanshExplorer.dll"; DestDir: "{app}\explorer"; Flags: ignoreversion
 Source: "vendor\winfsp-2.2.26323.msi"; DestDir: "{tmp}"; Flags: dontcopy
-#endif
+Source: "dist\PanshFS\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "third_party\WinFsp-LICENSE.txt"; DestDir: "{app}\third_party"; Flags: ignoreversion
+Source: "third_party\pystray\*"; DestDir: "{app}\third_party\pystray"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\PanshFS"; Filename: "{app}\PanshFS.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\PanshFS"; Filename: "{app}\PanshFS.exe"; WorkingDir: "{app}"; Tasks: desktopicon
-Name: "{userstartup}\PanshFS"; Filename: "{app}\PanshFS.exe"; Parameters: "--tray"; WorkingDir: "{app}"; Tasks: autostart
-
-[Registry]
-Root: HKCU; Subkey: "Software\Classes\AllFilesystemObjects\shell\PanshShare"; ValueType: string; ValueName: "MUIVerb"; ValueData: "PanshFS 分享…"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\AllFilesystemObjects\shell\PanshShare"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\PanshFS.exe"",0"
-Root: HKCU; Subkey: "Software\Classes\AllFilesystemObjects\shell\PanshShare"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"
-Root: HKCU; Subkey: "Software\Classes\AllFilesystemObjects\shell\PanshShare"; ValueType: string; ValueName: "AppliesTo"; ValueData: "System.ItemPathDisplay:~<""P:"""
-Root: HKCU; Subkey: "Software\Classes\AllFilesystemObjects\shell\PanshShare\command"; ValueType: string; ValueName: ""; ValueData: """{app}\PanshFS.exe"" --share ""%1"""
+Name: "{autoprograms}\PanshFS 测试版"; Filename: "{app}\PanshFS.exe"; Parameters: "--tray"; WorkingDir: "{app}"
+Name: "{autodesktop}\PanshFS 测试版"; Filename: "{app}\PanshFS.exe"; Parameters: "--tray"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userstartup}\PanshFS 测试版"; Filename: "{app}\PanshFS.exe"; Parameters: "--tray"; WorkingDir: "{app}"; Tasks: autostart; Check: NoExistingStartupLink
 
 [Run]
-Filename: "{app}\PanshFS.exe"; Parameters: "--tray"; Description: "启动 PanshFS"; Flags: nowait postinstall skipifsilent
-
-[UninstallRun]
-Filename: "{app}\PanshFS.exe"; Parameters: "--stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopPanshFS"
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM PanshFS.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillPanshFS"
+Filename: "{app}\PanshFS.exe"; Parameters: "--tray"; WorkingDir: "{app}"; Description: "启动 PanshFS 测试版"; Flags: nowait postinstall skipifsilent
 
 [Code]
-function WinFspVersionOk: Boolean;
 var
-  DirName, DllPath: string;
+  SetupError: String;
+
+function NoExistingStartupLink: Boolean;
+begin
+  Result := not FileExists(ExpandConstant('{userstartup}\PanshFS.lnk'));
+end;
+
+function WinFspInstalled: Boolean;
+var
+  DirName, DllPath: String;
   MS, LS: Cardinal;
 begin
-  Result := RegQueryStringValue(HKLM32, 'SOFTWARE\WinFsp', 'InstallDir', DirName)
-    and DirExists(DirName);
+  Result := RegQueryStringValue(HKLM32, 'SOFTWARE\WinFsp', 'InstallDir', DirName);
   if Result then
   begin
     DllPath := AddBackslash(DirName) + 'bin\winfsp-x64.dll';
-    Result := FileExists(DllPath) and GetVersionNumbers(DllPath, MS, LS)
-      and ((MS > 2) or ((MS = 2) and (LS >= 26323)));
+    Result := GetVersionNumbers(DllPath, MS, LS) and ((MS shr 16) >= 2);
   end;
 end;
 
-procedure InstallWinFsp;
+function RunScript(const ScriptPath, Switches: String; Elevated: Boolean; var Code: Integer): Boolean;
 var
-  MsiPath, Params: string;
-  RC: Integer;
-  Started: Boolean;
+  PowerShell, Params: String;
 begin
-  if WinFspVersionOk then
-    Exit;
-
-  MsiPath := ExpandConstant('{tmp}\winfsp-2.2.26323.msi');
-#if BundleWinFsp
-  ExtractTemporaryFile('winfsp-2.2.26323.msi');
-#else
-  DownloadTemporaryFile('{#WinFspUrl}', 'winfsp-2.2.26323.msi', '{#WinFspSha}', nil);
-#endif
-
-  Params := '/i "' + MsiPath + '" /qn /norestart';
-  if IsAdmin then
-    Started := Exec('msiexec.exe', Params, '', SW_SHOW, ewWaitUntilTerminated, RC)
+  PowerShell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath + '" ' + Switches;
+  if Elevated then
+    Result := ShellExec('runas', PowerShell, Params, '', SW_HIDE, ewWaitUntilTerminated, Code)
   else
-    Started := ShellExec('runas', 'msiexec.exe', Params, '', SW_SHOW,
-      ewWaitUntilTerminated, RC);
-
-  if (not Started) or ((RC <> 0) and (RC <> 3010)) then
-    SuppressibleMsgBox('WinFsp 安装失败。请从 https://winfsp.dev/rel/ 手动安装后重新运行 PanshFS。',
-      mbError, MB_OK, IDOK);
+    Result := Exec(PowerShell, Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+  TempPath: String;
 begin
-  if CurStep = ssInstall then
-    InstallWinFsp;
-end;
-
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-begin
-  if CurUninstallStep = usPostUninstall then
+  Result := '';
+  if not WinFspInstalled then ExtractTemporaryFile('winfsp-2.2.26323.msi');
+  ExtractTemporaryFile('setup-machine.ps1');
+  ExtractTemporaryFile('PanshFS-LocalTest.cer');
+  ExtractTemporaryFile('PanshFS.Explorer.msix');
+  ExtractTemporaryFile('PanshExplorer.dll');
+  TempPath := ExpandConstant('{tmp}\setup-machine.ps1');
+  if RunScript(TempPath, '-Check', False, Code) and (Code = 0) then
+    Result := ''
+  else if not RunScript(TempPath, '', True, Code) then
+    Result := '需要批准管理员授权，以安装资源管理器扩展及所需驱动。'
+  else if Code = 3010 then
   begin
-    if SuppressibleMsgBox('是否删除本地 PanshFS 缓存和登录信息？', mbConfirmation,
-      MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
-      DelTree(ExpandConstant('{localappdata}\PanshFS\data'), True, True, True);
+    NeedsRestart := True;
+    Result := 'WinFsp 已安装。请重启 Windows，然后重新运行 PanshFS 安装包。';
+  end
+  else if Code <> 0 then
+    Result := '资源管理器扩展或 WinFsp 安装失败。错误代码 ' + IntToStr(Code) + '。';
+  if Result <> '' then Exit;
+
+  ExtractTemporaryFile('stop-preview.ps1');
+  TempPath := ExpandConstant('{tmp}\stop-preview.ps1');
+  if not RunScript(TempPath, '', False, Code) or (Code <> 0) then
+    Result := '请关闭 PanshFS 的操作窗口，并等上传结束后重试。';
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+var
+  Code: Integer;
+begin
+  if Step = ssPostInstall then
+    if not RunScript(ExpandConstant('{app}\explorer\setup-user.ps1'), '-ReplaceLocalBuild', False, Code) or (Code <> 0) then
+    begin
+      SetupError := '已写入应用文件。Windows 11 右键菜单注册失败，请重新运行安装包。';
+      SuppressibleMsgBox(SetupError, mbError, MB_OK, IDOK);
+    end;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  if SetupError <> '' then Result := 5 else Result := 0;
+end;
+
+function InitializeUninstall: Boolean;
+var
+  Code: Integer;
+begin
+  Result := RunScript(ExpandConstant('{app}\explorer\stop-preview.ps1'), '', False, Code) and (Code = 0);
+  if not Result then
+    SuppressibleMsgBox('请关闭 PanshFS 的操作窗口，并等上传结束后重试。', mbError, MB_OK, IDOK);
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Code: Integer;
+begin
+  if Step = usUninstall then
+  begin
+    if not RunScript(ExpandConstant('{app}\explorer\setup-user.ps1'), '-Remove', False, Code) or (Code <> 0) then
+      RaiseException('Windows 11 右键菜单卸载失败。');
+    if not RunScript(ExpandConstant('{app}\explorer\setup-machine.ps1'), '-Remove', True, Code) or (Code <> 0) then
+      RaiseException('需要管理员授权来移除资源管理器属性页。');
   end;
 end;

@@ -1,1 +1,16 @@
-101 ICON "lock.ico"
+#include <windows.h>
+#include "resource.h"
+#pragma code_page(65001)
+
+101 ICON "panshfs.ico"
+
+IDD_STATUS DIALOGEX 0, 0, 252, 150
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD
+EXSTYLE WS_EX_CONTROLPARENT
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "加密状态", -1, 12, 15, 65, 14
+    LTEXT "正在检查…", IDC_STATUS, 80, 15, 150, 14
+    LTEXT "", IDC_DETAIL, 12, 43, 223, 36
+    PUSHBUTTON "刷新", IDC_REFRESH, 12, 89, 54, 15
+END

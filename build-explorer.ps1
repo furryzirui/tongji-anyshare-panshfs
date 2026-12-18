@@ -20,8 +20,7 @@ if (!$sdk) { throw 'Install the Windows SDK packaging tools.' }
 
 & $Python (Join-Path $src 'make_assets.py') $package
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the Explorer assets.' }
-Copy-Item -LiteralPath (Join-Path $package 'lock.ico') -Destination $work -Force
-Remove-Item -LiteralPath (Join-Path $package 'lock.ico')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'panshfs.ico') -Destination $work -Force
 Copy-Item -LiteralPath (Join-Path $src 'AppxManifest.xml') -Destination $package -Force
 
 $env:PANSHFS_VSDEVCMD = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
@@ -36,10 +35,6 @@ try {
 }
 
 $msix = Join-Path $destination 'PanshFS.Explorer.msix'
-Copy-Item -LiteralPath (Join-Path $destination 'PanshExplorer.dll'), (Join-Path $destination 'PanshExplorerHost.exe') -Destination $package -Force
-& (Join-Path $sdk.FullName 'x64\makeappx.exe') pack /o /d $package /p $msix
-if ($LASTEXITCODE -ne 0) { throw 'Could not create the Explorer identity package.' }
-
 if ($SignForLocalTesting) {
     $subject = 'CN=PanshFS Local Test'
     $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
@@ -49,9 +44,21 @@ if ($SignForLocalTesting) {
         $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject -FriendlyName 'PanshFS local MSIX testing' `
             -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(1)
     }
-    & (Join-Path $sdk.FullName 'x64\signtool.exe') sign /fd SHA256 /sha1 $cert.Thumbprint $msix
-    if ($LASTEXITCODE -ne 0) { throw 'Could not sign the Explorer identity package.' }
+    $signTool = Join-Path $sdk.FullName 'x64\signtool.exe'
+    & $signTool sign /fd SHA256 /sha1 $cert.Thumbprint (Join-Path $destination 'PanshExplorer.dll')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not sign the Explorer property handler.' }
     Export-Certificate -Cert $cert -FilePath (Join-Path $destination 'PanshFS-LocalTest.cer') | Out-Null
+}
+
+Copy-Item -LiteralPath (Join-Path $destination 'PanshExplorer.dll'), (Join-Path $destination 'PanshExplorerHost.exe') -Destination $package -Force
+& (Join-Path $sdk.FullName 'x64\makeappx.exe') pack /o /d $package /p $msix
+if ($LASTEXITCODE -ne 0) { throw 'Could not create the Explorer identity package.' }
+Copy-Item -LiteralPath (Join-Path $src 'setup-machine.ps1'), (Join-Path $src 'setup-user.ps1'),
+    (Join-Path $src 'stop-preview.ps1') -Destination $destination -Force
+
+if ($SignForLocalTesting) {
+    & $signTool sign /fd SHA256 /sha1 $cert.Thumbprint $msix
+    if ($LASTEXITCODE -ne 0) { throw 'Could not sign the Explorer identity package.' }
 }
 
 Write-Output $destination

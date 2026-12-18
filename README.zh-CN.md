@@ -53,7 +53,7 @@ WinFsp 内核驱动  ->  PanshFS（Python，用户态）
 
 - 托盘菜单顶部显示 AnyShare 个人空间的已用容量和总容量。登录后自动挂载，退出登录时自动卸载。使用 **打开云盘** 访问盘符。
 - 在 **加密设置 → 添加密钥** 中输入密钥、粘贴完整分享信息，或随机生成密钥。列表只显示名称和遮盖后的预览。选择上传密钥后，可以启用 **新增文件自动加密**。已是 PanshFS 密文的文件会按原样上传。
-- 加密只处理文件内容。文件名和扩展名保持原样，资源管理器为云端存放的密文显示锁徽标。有匹配密钥时可以像普通文件一样打开。找不到匹配密钥时，盘符可读取原始密文。
+- 文件名、扩展名和图标保持原样。选中云盘文件，按 **Alt+Enter**，在 **属性 → PanshFS** 查看「明文」「已锁定」或「已解锁」。有匹配密钥时可直接打开文件，云端仍保留密文。
 - 在 Windows 11 一级右键菜单的 **PanshFS** 分组，可对单个文件使用 **加密 / 更换密钥**、**解密**、**加密设置** 或 **分享**。加密和解密窗口显示当前匹配密钥或新密钥的名称与遮盖预览。手动确认解密后，会把云端当前版本替换为明文。
 - 本机密钥用 Windows DPAPI 保存。删除密钥会停止自动解密相关文件，可用此前复制的密钥重新导入。旧 Vault 目录按普通目录显示，旧 Vault 管理和恢复密钥功能已移除。
 
@@ -67,18 +67,18 @@ AnyShare 网页仍能看到文件名、大小、目录结构和时间戳。Pansh
 
 ## 构建及部署
 
-本地测试版面向 Windows 11 x64，使用 Python 3.11、WinFsp 2.2、Visual Studio C++ x64 生成工具和 Windows SDK。当前 fork 未发布 Release。
+本地测试版面向 Windows 11 x64。离线安装包内置 WinFsp 2.2，安装时可在一次管理员授权中完成驱动检查和资源管理器扩展注册。
+
+从源码构建需要 Python 3.11、Visual Studio C++ x64 生成工具、Windows SDK 和 Inno Setup 6.5。
 
 ```powershell
 py -3.11 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt 'pyinstaller>=6.3,<7'
 .venv\Scripts\python.exe -m unittest discover -s tests -p 'test*.py' -v
-.venv\Scripts\python.exe -m PyInstaller --noconfirm PanshFS.spec
-.\build-explorer.ps1 -SignForLocalTesting
-.\deploy-local.ps1
+.\build.ps1
 ```
 
-部署脚本会将测试版安装到 `%LOCALAPPDATA%\Programs\PanshFS Test`，在开始菜单添加 **PanshFS 测试版**，并启动托盘和 `P:` 盘。首次安装 Explorer 扩展需要管理员批准，以信任本地签名证书和注册锁徽标。安装后，如果原有资源管理器窗口还没有更新，重开该窗口。
+构建包位于 `dist\PanshFS-Setup-0.3.1-Preview-x64.exe`。安装到 `%LOCALAPPDATA%\Programs\PanshFS Test`，沿用现有登录和本机密钥库。安装向导可直接启动应用，或从开始菜单启动 **PanshFS 测试版**。如果已打开的资源管理器窗口没有显示新菜单或属性页，重新打开该窗口。
 
 仅运行源码可使用 `.venv\Scripts\python.exe panshfs_main.py --tray`。Windows 11 一级菜单使用本地部署的应用和扩展。用 `.\install-explorer.ps1 -Uninstall` 可以移除扩展注册。
 
@@ -91,7 +91,7 @@ py -3.11 -m venv .venv
 | `pansh_crypt.py`、`pansh_content.py` | 分块加密格式、密文识别和密钥匹配 |
 | `pansh_share_crypt.py`、`pansh_manifests.py` | 加密分享和转存后的密钥读取 |
 | `pansh_file_operations.py`、`file_crypto_dialog.py` | 加密、更换密钥和手动解密 |
-| `panshfs_tray.py`、`shell/` | 托盘和 Windows 11 一级菜单、锁徽标 |
+| `panshfs_tray.py`、`shell/` | 托盘、Windows 11 一级菜单和文件属性页 |
 
 ## 品牌
 

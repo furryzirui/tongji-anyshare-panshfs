@@ -56,7 +56,7 @@ Tongji AnyShare (yunpan.tongji.edu.cn)
 
 - The tray shows the used and total personal AnyShare quota. Signing in mounts the drive and signing out unmounts it. **打开云盘** opens the drive.
 - In **加密设置** (Encryption settings), use **添加密钥** (Add key) to paste a key or full share message or generate a key. The list shows masked previews. Select an upload key and enable **新增文件自动加密** to encrypt new and copied files before upload. Existing PanshFS ciphertext is uploaded byte for byte.
-- Cloud names and extensions remain unchanged. Explorer shows a lock badge on files stored as ciphertext. The drive opens a decrypted view when a saved key matches and serves the stored ciphertext when no key matches.
+- Cloud names, extensions, and icons remain unchanged. Select a cloud file and press **Alt+Enter**, then open **Properties → PanshFS** to see whether it is plaintext, locked, or unlocked. The cloud copy stays encrypted when the drive opens a decrypted view.
 - The modern Windows 11 context menu has a **PanshFS** group with **加密 / 更换密钥** (Encrypt / Change key), **解密** (Decrypt), **加密设置** (Encryption settings), and **分享** (Share). The encryption and decryption dialogs display the name and masked preview of the matching or selected key. Confirming Decrypt replaces the current cloud version with plaintext.
 - The Windows user profile protects the local key store with DPAPI. To regain access after deleting a key, import a saved copy of that key. The previous Vault folder appears as an ordinary folder. The Vault manager and recovery-key workflow have been removed.
 
@@ -70,18 +70,18 @@ AnyShare can see names, sizes, directory structure, and timestamps. Local caches
 
 ## Build and deploy
 
-The preview targets Windows 11 x64. Install Python 3.11, WinFsp 2.2, the Visual Studio C++ x64 build tools, and the Windows SDK. The fork has no published Release.
+The offline preview installer targets Windows 11 x64 and includes WinFsp 2.2. Setup groups the driver check and Explorer extension registration in one administrator prompt.
+
+Building requires Python 3.11, the Visual Studio C++ x64 build tools, the Windows SDK, and Inno Setup 6.5.
 
 ```powershell
 py -3.11 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt 'pyinstaller>=6.3,<7'
 .venv\Scripts\python.exe -m unittest discover -s tests -p 'test*.py' -v
-.venv\Scripts\python.exe -m PyInstaller --noconfirm PanshFS.spec
-.\build-explorer.ps1 -SignForLocalTesting
-.\deploy-local.ps1
+.\build.ps1
 ```
 
-Deployment installs the preview into `%LOCALAPPDATA%\Programs\PanshFS Test`, adds **PanshFS 测试版** to Start, and launches the tray and `P:` drive. The first Explorer extension installation requires administrator approval for the local signing certificate and lock badge registration. Reopen Explorer windows that were open during setup if they have not refreshed.
+The build produces `dist\PanshFS-Setup-0.3.1-Preview-x64.exe`. Setup installs to `%LOCALAPPDATA%\Programs\PanshFS Test` and retains the existing login and key store. Start the app from the installer or the **PanshFS 测试版** Start shortcut. Reopen Explorer windows that were open during setup if the menu or property tab has not refreshed.
 
 To run directly from source, use `.venv\Scripts\python.exe panshfs_main.py --tray`. The Windows 11 menu uses the deployed app and shell extension. Use `.\install-explorer.ps1 -Uninstall` to unregister that extension.
 
@@ -94,7 +94,7 @@ To run directly from source, use `.venv\Scripts\python.exe panshfs_main.py --tra
 | `pansh_crypt.py`, `pansh_content.py` | Chunked encryption, ciphertext recognition, and key matching |
 | `pansh_share_crypt.py`, `pansh_manifests.py` | Encrypted sharing and reads after transfer |
 | `pansh_file_operations.py`, `file_crypto_dialog.py` | Explicit encryption, key changes, and decryption |
-| `panshfs_tray.py`, `shell/` | Tray, Windows 11 context menu, and lock badge |
+| `panshfs_tray.py`, `shell/` | Tray, Windows 11 context menu, and file property page |
 
 ## Branding
 

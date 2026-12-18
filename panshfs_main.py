@@ -20,6 +20,7 @@ def main(argv=None) -> int:
     parser.add_argument("--login", action="store_true", help="open the login dialog")
     parser.add_argument("--stop", action="store_true", help="ask the filesystem to stop")
     parser.add_argument("--shutdown", action="store_true", help="alias for --stop")
+    parser.add_argument("--exit-app", action="store_true", help="close the tray and unmount before updating")
     parser.add_argument("--source", default="", help="share dialog source")
     args, _unknown = parser.parse_known_args(argv)
 
@@ -60,6 +61,12 @@ def main(argv=None) -> int:
     if args.stop or args.shutdown:
         import pansh_paths
         pansh_paths.request_stop()
+        return 0
+
+    if args.exit_app:
+        import pansh_paths
+        if not pansh_paths.request_stop(pansh_paths.TRAY_EXIT_EVENT_NAME):
+            pansh_paths.request_stop()
         return 0
 
     from panshfs_tray import main as run

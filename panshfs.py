@@ -62,8 +62,10 @@ EPOCH_1601 = 11644473600
 WRITE_ACCESS = 0x2 | 0x4 | 0x40000000  # data, append and generic write
 FILE_DIRECTORY_FILE = 0x1
 FSP_CLEANUP_DELETE = 0x01
-# The Explorer overlay reads this attribute and encrypted objects are excluded from indexing.
+# WinFsp can expose both storage attributes without changing the names, file
+# type, or ability to delete a locked item. Explorer maps them in the status tab.
 CIPHER_ATTRIBUTE = FILE_ATTRIBUTE.FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+LOCKED_ATTRIBUTE = FILE_ATTRIBUTE.FILE_ATTRIBUTE_OFFLINE
 
 
 def modified_to_filetime(modified_us: int) -> int:
@@ -111,6 +113,8 @@ class Ctx:
         attrs = FILE_ATTRIBUTE.FILE_ATTRIBUTE_ARCHIVE
         if self.ciphertext:
             attrs |= CIPHER_ATTRIBUTE
+        if (self.ciphertext and self.cipher_match is None) or not self.protection_known:
+            attrs |= LOCKED_ATTRIBUTE
         return attrs
 
     def info(self) -> dict:

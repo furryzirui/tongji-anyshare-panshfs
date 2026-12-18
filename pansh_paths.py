@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 APP_NAME = "PanshFS"
+TRAY_EXIT_EVENT_NAME = r"Local\PanshFS_TrayExit"
 
 
 def _data_root() -> Path:
@@ -155,9 +156,9 @@ def _k32():
     return k32
 
 
-def create_stop_event():
+def create_stop_event(name: str = STOP_EVENT_NAME):
     k32 = _k32()
-    handle = k32.CreateEventW(None, True, False, STOP_EVENT_NAME)
+    handle = k32.CreateEventW(None, True, False, name)
     if handle:
         k32.ResetEvent(ctypes.c_void_p(handle))
     return handle
@@ -167,14 +168,13 @@ def wait_stop(handle, timeout_ms: int = 1000) -> bool:
     return _k32().WaitForSingleObject(ctypes.c_void_p(handle), timeout_ms) == 0
 
 
-def request_stop() -> None:
+def request_stop(name: str = STOP_EVENT_NAME) -> bool:
     k32 = _k32()
-    handle = k32.OpenEventW(0x0002, False, STOP_EVENT_NAME)
-    if not handle:
-        handle = k32.CreateEventW(None, True, False, STOP_EVENT_NAME)
+    handle = k32.OpenEventW(0x0002, False, name)
     if handle:
         k32.SetEvent(ctypes.c_void_p(handle))
         k32.CloseHandle(ctypes.c_void_p(handle))
+    return bool(handle)
 
 
 def close_stop_event(handle) -> None:

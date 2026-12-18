@@ -1,0 +1,4 @@
+#define IDD_STATUS 201
+#define IDC_STATUS 1001
+#define IDC_DETAIL 1002
+#define IDC_REFRESH 1003

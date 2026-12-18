@@ -316,6 +316,7 @@ def main() -> None:
     pansh_paths.ensure_dirs()
     pansh_paths.configure_logging("tray")
     settings = TraySettings()
+    exit_event = pansh_paths.create_stop_event(pansh_paths.TRAY_EXIT_EVENT_NAME)
     menu = pystray.Menu(
         pystray.MenuItem(lambda item: settings.quota, None, enabled=False),
         pystray.Menu.SEPARATOR,
@@ -329,14 +330,32 @@ def main() -> None:
     )
     icon = TrayIcon("panshfs", make_icon(), f"PanshFS ({MOUNT})", menu)
 
+    def watch_exit():
+        while not settings.stop.is_set():
+            if pansh_paths.wait_stop(exit_event, 250) and _start_transition(exit_for_setup, icon):
+                return
+            if pansh_paths.wait_stop(exit_event, 0):
+                settings.stop.wait(0.25)
+
+    def exit_for_setup(current_icon):
+        if stop_fs(current_icon):
+            current_icon.stop()
+
     def setup(current_icon):
         current_icon.visible = True
         threading.Thread(target=settings.refresh_quota, args=(current_icon,), daemon=True).start()
+
+    watcher = threading.Thread(target=watch_exit, daemon=True) if exit_event else None
+    if watcher:
+        watcher.start()
 
     try:
         icon.run(setup=setup)
     finally:
         settings.stop.set()
+        if watcher:
+            watcher.join()
+            pansh_paths.close_stop_event(exit_event)
         if mutex:
             kernel.CloseHandle(ctypes.c_void_p(mutex))
 
