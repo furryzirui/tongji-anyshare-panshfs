@@ -37,9 +37,7 @@ constexpr Verb root_verb{
 
 constexpr Verb verbs[] = {
     {{0xdb00d7d7, 0x6c64, 0x422c, {0x94, 0xb2, 0xd2, 0x28, 0x38, 0xd1, 0x4b, 0x24}},
-     L"加密 / 更换密钥…", L"--encrypt", true},
-    {{0x8ac8b16c, 0xa603, 0x4419, {0x81, 0x35, 0x4a, 0xdf, 0xaf, 0xfd, 0x9f, 0xf2}},
-     L"解密…", L"--decrypt", true},
+     L"文件加密…", L"--file-crypto", true},
     {{0x6bdb24c0, 0x352f, 0x4ef7, {0xb6, 0x7f, 0xf4, 0x27, 0x12, 0x72, 0xd8, 0x63}},
      L"加密设置…", L"--keys"},
     {{0x04c78a3a, 0x26ce, 0x463c, {0xbc, 0x3d, 0xcd, 0x38, 0x7b, 0x1e, 0x15, 0x7f}},
@@ -47,6 +45,7 @@ constexpr Verb verbs[] = {
 };
 
 constexpr GUID status_page{0x4dcfde99, 0x445b, 0x41fb, {0xbd, 0xf8, 0x4f, 0x72, 0x0b, 0x25, 0xdc, 0xda}};
+constexpr GUID unlocked_overlay{0xf5098638, 0xf77c, 0x46e1, {0x86, 0xc0, 0xa4, 0x55, 0x5a, 0x17, 0x69, 0x9d}};
 
 bool on_panshfs(PCWSTR path) {
     if (path == nullptr || !((path[0] >= L'A' && path[0] <= L'Z') ||
@@ -184,7 +183,8 @@ public:
         const auto executable = app_executable();
         if (executable.empty()) return E_FAIL;
         std::wstring command = quote(executable) + L" " + verb_.argument;
-        if (&verb_ != &verbs[2]) command += L" " + quote(path) + L" --mount " + path.substr(0, 2);
+        if (&verb_ != &verbs[1]) command += L" " + quote(path);
+        command += L" --mount " + path.substr(0, 2);
         const auto folder = executable.substr(0, executable.find_last_of(L'\\'));
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
@@ -420,9 +420,44 @@ private:
     std::shared_ptr<StatusRequest> work_;
 };
 
+class UnlockedOverlay final : public IShellIconOverlayIdentifier {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) override {
+        if (!result) return E_POINTER;
+        *result = nullptr;
+        if (iid != IID_IUnknown && iid != __uuidof(IShellIconOverlayIdentifier)) return E_NOINTERFACE;
+        *result = static_cast<IShellIconOverlayIdentifier*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return lifetime_.add_ref(); }
+    ULONG STDMETHODCALLTYPE Release() override { return lifetime_.release(this); }
+
+    HRESULT STDMETHODCALLTYPE GetOverlayInfo(PWSTR path, int count, int* index, DWORD* flags) override {
+        if (count <= 0) return E_INVALIDARG;
+        const DWORD length = GetModuleFileNameW(module, path, static_cast<DWORD>(count));
+        if (length == 0 || length >= static_cast<DWORD>(count)) return E_FAIL;
+        *index = 1;  // The app icon is first, followed by IDI_UNLOCKED.
+        *flags = ISIOI_ICONFILE | ISIOI_ICONINDEX;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPriority(int* priority) override {
+        *priority = 0;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE IsMemberOf(PCWSTR path, DWORD attributes) override {
+        if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE)) != 0 ||
+            !(attributes & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED)) return S_FALSE;
+        return on_panshfs(path) ? S_OK : S_FALSE;
+    }
+
+private:
+    Lifetime lifetime_;
+};
+
 class Factory final : public IClassFactory {
 public:
-    explicit Factory(const Verb* verb) : verb_(verb) {}
+    explicit Factory(const GUID& clsid) : clsid_(clsid) {}
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) override {
         if (!result) return E_POINTER;
@@ -438,8 +473,10 @@ public:
         if (!result) return E_POINTER;
         *result = nullptr;
         if (outer) return CLASS_E_NOAGGREGATION;
-        IUnknown* object = verb_ ? static_cast<IUnknown*>(new (std::nothrow) Command(*verb_))
-            : static_cast<IUnknown*>(static_cast<IShellExtInit*>(new (std::nothrow) StatusPage()));
+        IUnknown* object = nullptr;
+        if (clsid_ == root_verb.id) object = new (std::nothrow) Command(root_verb);
+        else if (clsid_ == unlocked_overlay) object = new (std::nothrow) UnlockedOverlay();
+        else object = static_cast<IShellExtInit*>(new (std::nothrow) StatusPage());
         if (!object) return E_OUTOFMEMORY;
         const auto hr = object->QueryInterface(iid, result);
         object->Release();
@@ -453,7 +490,7 @@ public:
 
 private:
     Lifetime lifetime_;
-    const Verb* verb_;
+    GUID clsid_;
 };
 } // namespace
 
@@ -465,9 +502,8 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
 STDAPI DllGetClassObject(REFCLSID id, REFIID iid, void** result) {
     if (!result) return E_POINTER;
     *result = nullptr;
-    const Verb* selected = id == root_verb.id ? &root_verb : nullptr;
-    if (!selected && id != status_page) return CLASS_E_CLASSNOTAVAILABLE;
-    auto* factory = new (std::nothrow) Factory(selected);
+    if (id != root_verb.id && id != status_page && id != unlocked_overlay) return CLASS_E_CLASSNOTAVAILABLE;
+    auto* factory = new (std::nothrow) Factory(id);
     if (!factory) return E_OUTOFMEMORY;
     const auto hr = factory->QueryInterface(iid, result);
     factory->Release();

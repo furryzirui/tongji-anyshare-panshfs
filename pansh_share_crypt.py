@@ -12,7 +12,7 @@ import httpx
 import pansh_crypt as pc
 import pansh_paths as paths
 from pansh_api import PanshAPI
-from pansh_content import file_share_password, matching_share_password, read_remote_range
+from pansh_content import matching_share_password, read_remote_range
 from pansh_file_operations import (CloudItem, download_file, inspect_file, inspect_prefix,
                                    read_file_prefix, require_current, resolve_item)
 from pansh_keys import Key, KeyState, KeyStore, decode_key_text
@@ -24,9 +24,7 @@ class ShareSource:
     item: CloudItem
     encrypted: bool
     unlocked: bool
-    keys: tuple[Key, ...] = ()
-    generated_key: str = field(default="", repr=False)
-    existing_key: str = field(default="", repr=False)
+    keys: tuple[Key, ...] = field(default=(), repr=False)
 
 
 def _walk(api: PanshAPI, folder: CloudItem, shares: FolderShares):
@@ -51,8 +49,12 @@ def _walk(api: PanshAPI, folder: CloudItem, shares: FolderShares):
                 yield item, prefix + name
 
 
-def share_source(api: PanshAPI, path: str) -> ShareSource:
+def share_source(api: PanshAPI, path: str, *, required: CloudItem | None = None) -> ShareSource:
     source = resolve_item(api, path)
+    if required is not None and source != required:
+        raise pc.CryptError("文件已经修改，请重新检查分享目标")
+    if is_manifest(source.name):
+        raise pc.CryptError("请选择要分享的文件或文件夹")
     store = KeyStore()
     try:
         with httpx.Client(follow_redirects=True) as client:
@@ -60,23 +62,16 @@ def share_source(api: PanshAPI, path: str) -> ShareSource:
             state = store.snapshot()
             files = _walk(api, source, shares) if source.is_dir else ((source, source.name),)
             # Folder links can contain a mixture of encrypted and plaintext files.
-            found = False
-            generated_key = existing_key = ""
+            matches = {}
             for item, _ in files:
                 prefix = read_file_prefix(api, client, item)
                 protection = inspect_prefix(item, prefix, state, shares)
                 if protection.ciphertext:
-                    found = True
                     if protection.match is None:
                         return ShareSource(source, True, False)
-                    if not source.is_dir:
-                        match = protection.match
-                        generated_key = file_share_password(match.master_key or match.header.content_key, item.docid)
-                        if pc.has_share_slot(prefix):
-                            existing_key = matching_share_password(
-                                prefix, (generated_key, *(key.export_text() for key in state.keys))
-                            ) or ""
-            return ShareSource(source, found, True, state.keys if found else (), generated_key, existing_key)
+                    key = protection.match.key
+                    matches[key.id] = key
+            return ShareSource(source, bool(matches), True, tuple(matches.values()))
     finally:
         store.close()
 

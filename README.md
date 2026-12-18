@@ -56,15 +56,15 @@ Tongji AnyShare (yunpan.tongji.edu.cn)
 
 - The tray shows the used and total personal AnyShare quota. Signing in mounts the drive and signing out unmounts it. **打开云盘** opens the drive.
 - In **加密设置** (Encryption settings), use **添加密钥** (Add key) to paste a key or full share message or generate a key. The list shows masked previews. Select an upload key and enable **新增文件自动加密** to encrypt new and copied files before upload. Existing PanshFS ciphertext is uploaded byte for byte.
-- Cloud names, extensions, and icons remain unchanged. Select a cloud file and press **Alt+Enter**, then open **Properties → PanshFS** to see whether it is plaintext, locked, or unlocked. The cloud copy stays encrypted when the drive opens a decrypted view.
-- The modern Windows 11 context menu has a **PanshFS** group with **加密 / 更换密钥** (Encrypt / Change key), **解密** (Decrypt), **加密设置** (Encryption settings), and **分享** (Share). The encryption and decryption dialogs display the name and masked preview of the matching or selected key. Confirming Decrypt replaces the current cloud version with plaintext.
+- A locked file appears with a `.psfenc` suffix on the mounted drive. Double-click it to open the encryption dialog. Unlocked ciphertext keeps its original extension and gets an unlocked badge. **Alt+Enter → PanshFS** also shows its status. Cloud names and ciphertext stay unchanged.
+- In the modern Windows 11 context menu, open **PanshFS → 文件加密** (File encryption). Select a key to encrypt or change keys, or select **不加密** and confirm to replace the cloud version with plaintext. Opening a local `.psfenc` allows saving a separate decrypted copy.
 - The Windows user profile protects the local key store with DPAPI. To regain access after deleting a key, import a saved copy of that key. The previous Vault folder appears as an ordinary folder. The Vault manager and recovery-key workflow have been removed.
 
 ## Sharing and transfers
 
-1. Choose **PanshFS → 分享** in Explorer. Plaintext items support anonymous and named-recipient sharing. An encrypted share can reuse any saved key or use an automatically generated share key. Recipients can also use a reused key on other files protected by it.
-2. When the link is active, PanshFS copies the link and any link-access password and share key. Replacing a different existing single-file share key asks for confirmation. Folder shares include an encrypted manifest.
-3. Recipients transfer the file or whole folder through the AnyShare website. In **加密设置 → 添加密钥**, paste the key or full share message. The drive opens a decrypted view while the cloud copy remains encrypted. A folder transfer should include its manifest.
+1. Choose **PanshFS → 分享** in Explorer. Plaintext and unlocked items support external and named-recipient sharing. The address book is saved per account, and each recipient has their own access level for the current share.
+2. External links take an optional numerical extraction code of at least four digits. Folder links can allow uploads. The app copies the link, optional extraction code, and the existing matching encryption keys. Those keys also unlock other files protected by them.
+3. After transferring through AnyShare, paste the share message into **加密设置 → 添加密钥** to import all matching keys. A file that relies on a legacy encrypted manifest still needs that manifest with its folder.
 
 AnyShare can see names, sizes, directory structure, and timestamps. Local caches and temporary files may contain decrypted content.
 
@@ -81,7 +81,7 @@ py -3.11 -m venv .venv
 .\build.ps1
 ```
 
-The build produces `dist\PanshFS-Setup-0.3.1-Preview-x64.exe`. Setup installs to `%LOCALAPPDATA%\Programs\PanshFS Test` and retains the existing login and key store. Start the app from the installer or the **PanshFS 测试版** Start shortcut. Reopen Explorer windows that were open during setup if the menu or property tab has not refreshed.
+The build produces `dist\PanshFS-Setup-0.3.2-Preview-x64.exe`. Setup installs to `%LOCALAPPDATA%\Programs\PanshFS Test` and retains the existing login and key store. Start the app from the installer or the **PanshFS 测试版** Start shortcut. Reopen Explorer windows that were open during setup if the menu or property tab has not refreshed.
 
 To run directly from source, use `.venv\Scripts\python.exe panshfs_main.py --tray`. The Windows 11 menu uses the deployed app and shell extension. Use `.\install-explorer.ps1 -Uninstall` to unregister that extension.
 

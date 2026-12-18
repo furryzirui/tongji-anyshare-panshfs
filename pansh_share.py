@@ -7,6 +7,7 @@ Supports anonymous links ("共享给任意用户") and realname grants
 import argparse
 import datetime as dt
 import json
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ PERM_BITS = {
     "delete": 32,
     "cache": 64,
 }
+EXTRACTION_CODE = re.compile(r"[0-9]{4,}\Z")
 
 
 class ShareError(RuntimeError):
@@ -58,13 +60,23 @@ class ShareLink:
     raw: dict = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(frozen=True)
 class Recipient:
     accessorid: str
     accessortype: str
     name: str = ""
     account: str = ""
     deppath: str = ""
+
+    @property
+    def identity(self) -> tuple[str, str]:
+        return self.accessortype, self.accessorid
+
+
+@dataclass(frozen=True)
+class RecipientGrant:
+    recipient: Recipient
+    permissions: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -142,7 +154,7 @@ def expires_at_us(*, days: int | None = 7, permanent: bool = False,
 def anonymous_allow(*, preview=True, download=True, upload=False) -> list[str]:
     names = []
     if upload:
-        names += ["create", "modify"]
+        names.append("create")
     if download:
         names.append("download")
     if preview:
@@ -160,7 +172,7 @@ def realname_allow(*, preview=True, download=True, upload=False,
     if download:
         names.append("download")
     if upload:
-        names += ["create", "modify"]
+        names.append("create")
     if modify:
         names.append("modify")
     if delete:
@@ -172,13 +184,22 @@ def _mask(value) -> int:
     if isinstance(value, int):
         return value
     if isinstance(value, (list, tuple, set)):
-        return sum(PERM_BITS.get(str(item), 0) for item in value)
+        return sum(PERM_BITS.get(item, 0) for item in set(map(str, value)))
     if isinstance(value, str):
         try:
             return int(value)
         except ValueError:
-            return sum(PERM_BITS.get(part.strip(), 0) for part in value.split(",") if part.strip())
+            return _mask([part.strip() for part in value.split(",")])
     return 0
+
+
+def accepts_permissions(policy: SharePolicy, permissions) -> bool:
+    return _mask(permissions) & ~policy.allow_mask == 0
+
+
+def validate_extraction_code(code: str) -> None:
+    if code and not EXTRACTION_CODE.fullmatch(code):
+        raise ShareError("提取码至少需要 4 位数字（0–9）")
 
 
 def normalize_policy(raw: dict | None, *, kind: str) -> SharePolicy:
@@ -187,7 +208,7 @@ def normalize_policy(raw: dict | None, *, kind: str) -> SharePolicy:
     perm = raw.get("perm") or {}
     default = validity.get("default")
     maximum = validity.get("maximum")
-    default_days = 7 if default is None else (None if int(default) == 0 else int(default))
+    default_days = 7 if default is None else (None if int(default) <= 0 else int(default))
     max_days = None if maximum in (-1, None) else int(maximum)
     times = raw.get("access_times") or {}
     return SharePolicy(
@@ -313,6 +334,9 @@ def create_anonymous(path: str = "", *, preview=True, download=True, upload=Fals
     api = api or PanshAPI()
     if target is None:
         target = resolve_target(path, api=api)
+    validate_extraction_code(password)
+    if upload and not target.is_dir:
+        raise ShareError("外部上传需要分享文件夹")
     allow = anonymous_allow(preview=preview, download=download, upload=upload)
     if not allow:
         raise ShareError("至少选择一项权限")
@@ -329,6 +353,8 @@ def create_anonymous(path: str = "", *, preview=True, download=True, upload=Fals
         return ShareLink("anonymous", None, None, expires, False, True,
                          "已提交分享申请，需管理员审批后生效", target=target)
     if resp.status_code >= 400:
+        if upload and resp.status_code == 403:
+            _raise_api(resp, "AnyShare 没有允许此文件夹的外部上传")
         _raise_api(resp, "创建分享链接失败")
     data = resp.json() or {}
     link_id = data.get("id")
@@ -362,46 +388,65 @@ def _get_or_create_realname_link(api: PanshAPI, target: Target) -> str:
     raise ShareError("服务端未返回实名链接 id", status=resp.status_code)
 
 
-def _realname_inherit(api: PanshAPI, docid: str) -> bool:
-    try:
-        resp = api.request("POST", "/api/eacp/v1/perm2/get", json={"docid": docid}, timeout=20)
-        if resp.status_code == 200:
-            return bool((resp.json() or {}).get("inherit", True))
-    except Exception:
-        pass
-    return True
+def apply_recipient_grants(api: PanshAPI, docid: str, grants: Sequence[RecipientGrant], end_us: int) -> None:
+    from pansh_paths import cloud_write_lock
+
+    with cloud_write_lock(docid):
+        response = api.request("POST", "/api/eacp/v1/perm2/get", json={"docid": docid}, timeout=20)
+        if response.status_code != 200:
+            _raise_api(response, "读取现有共享权限失败")
+        current = response.json() or {}
+        if not isinstance(current.get("perminfos"), list):
+            raise ShareError("无法确认文件的现有权限")
+        changed = {grant.recipient.identity for grant in grants}
+        perminfos = []
+        previous = {}
+        for entry in current["perminfos"]:
+            identity = (entry["accessortype"], entry["accessorid"])
+            if entry.get("inheritdocid") or entry.get("inheritpath"):
+                continue
+            if identity in changed:
+                previous[identity] = entry
+                continue
+            # perm2/set replaces the complete direct ACL. Preserve other grants and their expiration.
+            perminfos.append({field: entry[field] for field in
+                              ("accessorid", "accessortype", "allow", "deny", "endtime", "read_policy") if field in entry})
+        for grant in grants:
+            before = previous.get(grant.recipient.identity) or {}
+            entry = {"accessorid": grant.recipient.accessorid, "accessortype": grant.recipient.accessortype,
+                     "allow": list(grant.permissions), "deny": before.get("deny", []), "endtime": end_us}
+            if "read_policy" in before:
+                entry["read_policy"] = before["read_policy"]
+            perminfos.append(entry)
+        response = api.request("POST", "/api/eacp/v1/perm2/set",
+                               json={"docid": docid, "perminfos": perminfos, "inherit": current.get("inherit", True)},
+                               timeout=30)
+        if response.status_code >= 400:
+            _raise_api(response, "设置实名权限失败")
+        result = response.json() or {}
+        if result.get("result", 0) != 0:
+            raise ShareError("AnyShare 未接受实名权限修改", code=result.get("code"), status=response.status_code)
 
 
-def create_realname(path: str, *, recipients: Sequence[Recipient],
+def create_realname(path: str = "", *, recipients: Sequence[Recipient] = (), grants: Sequence[RecipientGrant] = (),
                     preview=True, download=True, upload=False, modify=False, delete=False,
                     days: int | None = 7, permanent=False, when: dt.datetime | None = None,
                     verify: bool = True, verify_timeout: float = 60,
-                    api: PanshAPI | None = None) -> ShareLink:
+                    api: PanshAPI | None = None, target: Target | None = None) -> ShareLink:
     api = api or PanshAPI()
-    target = resolve_target(path, api=api)
-    if not recipients:
+    target = target or resolve_target(path, api=api)
+    if not grants:
+        allow = tuple(realname_allow(preview=preview, download=download, upload=upload, modify=modify, delete=delete))
+        grants = tuple(RecipientGrant(person, allow) for person in recipients)
+    if not grants:
         raise ShareError("至少选择一个接收者")
-    allow = realname_allow(preview=preview, download=download, upload=upload, modify=modify, delete=delete)
-    if len(allow) <= 1:
-        raise ShareError("至少选择一项权限")
-    link_id = _get_or_create_realname_link(api, target)
+    if len({grant.recipient.identity for grant in grants}) != len(grants):
+        raise ShareError("接收者重复")
+    if any(not set(grant.permissions) - {"display"} for grant in grants):
+        raise ShareError("每位接收者至少需要一项权限")
     end_us = expires_at_us(days=days, permanent=permanent, when=when)
-    inherit = _realname_inherit(api, target.docid)
-    perminfos = [
-        {"accessorid": r.accessorid, "accessortype": r.accessortype,
-         "allow": allow, "deny": [], "endtime": end_us}
-        for r in recipients
-    ]
-    body = {"docid": target.docid, "perminfos": perminfos, "inherit": inherit}
-    resp = api.request("POST", "/api/eacp/v1/perm2/set", json=body, timeout=30)
-    if resp.status_code >= 400:
-        _raise_api(resp, "设置实名权限失败")
-    try:
-        data = resp.json() or {}
-    except Exception:
-        data = {}
-    if data.get("result", 0) != 0:
-        raise ShareError(f"设置实名权限失败：{data}", code=data.get("code"), status=resp.status_code)
+    link_id = _get_or_create_realname_link(api, target)
+    apply_recipient_grants(api, target.docid, grants, end_us)
     link = ShareLink("realname", link_id, link_url(link_id),
                      expires_at(days=days, permanent=permanent, when=when),
                      True, False, "", target=target)
@@ -452,7 +497,7 @@ def search_recipients(api: PanshAPI, keyword: str, *, limit: int = 50,
 def department_roots(api: PanshAPI) -> list[dict]:
     resp = api.request("POST", "/api/eacp/v1/department/getroots", json={}, timeout=20)
     if resp.status_code != 200:
-        return []
+        _raise_api(resp, "加载部门失败")
     return (resp.json() or {}).get("depinfos", []) or []
 
 
@@ -461,12 +506,14 @@ def department_children(api: PanshAPI, depid: str) -> tuple[list[dict], list[dic
     users: list[dict] = []
     resp = api.request("POST", "/api/eacp/v1/department/getsubdeps",
                        json={"depid": depid}, timeout=20)
-    if resp.status_code == 200:
-        deps = (resp.json() or {}).get("depinfos", []) or []
+    if resp.status_code != 200:
+        _raise_api(resp, "加载子部门失败")
+    deps = (resp.json() or {}).get("depinfos", []) or []
     resp = api.request("POST", "/api/eacp/v1/department/getsubusers",
                        json={"depid": depid}, timeout=20)
-    if resp.status_code == 200:
-        users = (resp.json() or {}).get("userinfos", []) or []
+    if resp.status_code != 200:
+        _raise_api(resp, "加载部门成员失败")
+    users = (resp.json() or {}).get("userinfos", []) or []
     return deps, users
 
 

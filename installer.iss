@@ -1,5 +1,5 @@
 ; Offline Windows 11 x64 preview installer.
-#define AppVersion "0.3.1"
+#define AppVersion "0.3.2"
 
 [Setup]
 AppId={{630D8EF1-0529-40EA-BC61-B4CB2FC5EA75}

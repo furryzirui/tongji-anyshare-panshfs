@@ -37,11 +37,13 @@ from pansh_content import (CipherMatch, encrypt_unless_ciphertext, file_share_pa
                            matching_share_password, read_remote_range)
 from pansh_keys import Key, KeyState, KeyStore
 from pansh_manifests import FolderShares, is_manifest
+from pansh_names import locked_names
 from pansh_notify import notify_upload_failure
 from pansh_paths import (
     CACHE_DIR,
     DATA_DIR,
     LOG_DIR,
+    LOCKED_SUFFIX,
     MOUNT,
     TMP_DIR,
     cloud_write_lock,
@@ -246,6 +248,12 @@ class PanshFS(BaseFileSystemOperations):
         try:
             data = self.api.resolve(remote)
         except FileNotFoundError:
+            parent_win, name = self._split_win(win_path)
+            if name.casefold().endswith(LOCKED_SUFFIX):
+                parent = self._resolve(parent_win)
+                for child in self._children(parent):
+                    if child.display_name == name and child.ciphertext and not child.cipher_match:
+                        return child
             with self._lock:
                 self._path_cache[cache_key] = (now, None)
             raise NTStatusObjectNameNotFound()
@@ -278,11 +286,22 @@ class PanshFS(BaseFileSystemOperations):
         if candidates:
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(lambda item: self._inspect_content(item, state), candidates))
+        aliases = [child for child in items if child.ciphertext and child.cipher_match is None]
+        if aliases:
+            names = locked_names(data.get("files", []), data.get("dirs", []))
+            for child in aliases:
+                child.display_name = names[child.docid]
         with self._lock:
             if len(self._list_cache) >= 256:
                 self._list_cache.clear()
             if all(item.protection_known for item in items):
+                now = time.monotonic()
                 self._list_cache[cache_key] = (now, items)
+                if len(self._path_cache) + len(aliases) >= 8192:
+                    self._path_cache.clear()
+                for child in aliases:
+                    alias = f"{ctx.path}/{child.display_name}"
+                    self._path_cache[(alias, self._key_ids(state), self._last_remote_change)] = (now, child)
         return items
 
     def _new_temp(self) -> str:
@@ -700,8 +719,16 @@ class PanshFS(BaseFileSystemOperations):
             self._upload(ctx)
         if not ctx.docid:
             raise NTStatusObjectNameNotFound()
-        old_parent, old_name = self._split_win(file_name)
+        old_parent, view_name = self._split_win(file_name)
         new_parent, new_name = self._split_win(new_file_name)
+        old_name = ctx.path.rsplit("/", 1)[-1]
+        if ctx.ciphertext and ctx.cipher_match is None and view_name != old_name:
+            if new_name == view_name:
+                new_name = old_name
+            elif new_name.casefold().endswith(LOCKED_SUFFIX):
+                new_name = new_name[:-len(LOCKED_SUFFIX)]
+                if not new_name:
+                    raise NTStatusAccessDenied()
         dest_path = ctx.path.rpartition("/")[0]
         with cloud_write_lock(ctx.docid):
             if new_parent.casefold() != old_parent.casefold():

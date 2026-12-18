@@ -15,7 +15,7 @@ from pansh_paths import DATA_DIR
 MASTER = "master"
 SHARE_PASSWORD = "share_password"
 KEY_PREFIX = "PFSKEY1:"
-SHARE_LINE = re.compile(r"^加密分享(?:密码|密钥)[：:][ \t]*([^\r\n]+)\r?$", re.MULTILINE)
+SHARE_LINE = re.compile(r"^加密(?:分享密码|分享密钥|密钥)[：:][ \t]*([^\r\n]+)\r?$", re.MULTILINE)
 
 
 def _native_text(secret: bytes) -> str:
@@ -140,32 +140,35 @@ class KeyStore:
         return self.add(name, random_key_text())
 
     def add(self, name: str, text: str) -> Key:
-        text = text.strip()
-        match = SHARE_LINE.search(text)
-        if match:
-            text = match[1].strip()
-        secret = decode_key_text(text)
-        if isinstance(secret, str):
-            return self._add(name, SHARE_PASSWORD, secret.encode("utf-8"))
-        return self._add(name, MASTER, secret)
+        return self.add_all(name, text)[0]
 
-    def _add(self, name: str, kind: str, secret: bytes) -> Key:
+    def add_all(self, name: str, text: str) -> tuple[Key, ...]:
+        text = text.strip()
+        lines = SHARE_LINE.findall(text) or [text]
+        values = tuple(dict.fromkeys(decode_key_text(line.strip()) for line in lines))
         name = name.strip()
         if not 1 <= len(name) <= 80 or len(name.splitlines()) != 1:
             raise CryptError("密钥名称须为 1–80 个字符")
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            keys = self._read_keys()
-            for key in keys:
-                if key.kind == kind and secrets.compare_digest(key.secret, secret):
-                    return key
-            if any(key.name.casefold() == name.casefold() for key in keys):
-                raise CryptError("已有同名密钥")
-            key = Key(uuid.uuid4().hex, name, kind, secret)
-            self._db.execute("INSERT INTO keys VALUES (?, ?, ?, ?)",
-                             (key.id, key.name, key.kind, dpapi_protect(secret)))
+            keys = list(self._read_keys())
+            selected = []
+            for index, value in enumerate(values, 1):
+                kind, secret = (SHARE_PASSWORD, value.encode("utf-8")) if isinstance(value, str) else (MASTER, value)
+                existing = next((key for key in keys if key.kind == kind and secrets.compare_digest(key.secret, secret)), None)
+                if existing:
+                    selected.append(existing)
+                    continue
+                label = name if len(values) == 1 else f"{name[:74]} ({index})"
+                if any(key.name.casefold() == label.casefold() for key in keys):
+                    raise CryptError("已有同名密钥")
+                key = Key(uuid.uuid4().hex, label, kind, secret)
+                self._db.execute("INSERT INTO keys VALUES (?, ?, ?, ?)",
+                                 (key.id, key.name, key.kind, dpapi_protect(secret)))
+                keys.append(key)
+                selected.append(key)
             self._cached = None
-            return key
+            return tuple(selected)
 
     def remove(self, key_id: str) -> None:
         with self._lock, self._db:

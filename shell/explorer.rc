@@ -3,6 +3,7 @@
 #pragma code_page(65001)
 
 101 ICON "panshfs.ico"
+102 ICON "unlocked.ico"
 
 IDD_STATUS DIALOGEX 0, 0, 252, 150
 STYLE DS_SETFONT | DS_CONTROL | WS_CHILD

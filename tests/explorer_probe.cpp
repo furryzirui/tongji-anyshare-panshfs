@@ -37,31 +37,28 @@ bool count_subcommands(IExplorerCommand* root, ULONG count) {
 }
 
 int wmain(int argc, wchar_t* argv[]) {
-    const bool baseline = argc == 5 && std::wcscmp(argv[4], L"baseline") == 0;
-    if ((argc != 4 && !baseline) || FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+    if ((argc != 4 && argc != 5) || FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
     ComPtr<IShellItemArray> file, folder, local;
     if (FAILED(selection_for(argv[1], &file)) || FAILED(selection_for(argv[2], &folder)) ||
         FAILED(selection_for(argv[3], &local))) return 2;
 
     const auto started = Clock::now();
-    if (baseline) {
-        constexpr PCWSTR old_commands[]{L"{db00d7d7-6c64-422c-94b2-d22838d14b24}", L"{8ac8b16c-a603-4419-8135-4adfaffd9ff2}",
-                                        L"{6bdb24c0-352f-4ef7-b67f-f4271272d863}", L"{04c78a3a-26ce-463c-bc3d-cd387b1e157f}"};
-        for (auto text : old_commands) {
-            CLSID id{};
-            CLSIDFromString(text, &id);
-            ComPtr<IExplorerCommand> command;
-            if (FAILED(CoCreateInstance(id, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&command)))) return 3;
-            EXPCMDSTATE state{};
-            if (FAILED(command->GetState(file.Get(), FALSE, &state)) || state != ECS_ENABLED) return 5;
-        }
-        std::printf("Four old commands: %.2f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - started).count());
-        return 0;
-    }
     CLSID id{};
     CLSIDFromString(L"{e99d8637-c74e-4f8f-9af7-eae4b30fb5ae}", &id);
     ComPtr<IExplorerCommand> command;
-    HRESULT hr = CoCreateInstance(id, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&command));
+    HMODULE module = nullptr;
+    HRESULT hr;
+    if (argc == 5) {
+        module = LoadLibraryW(argv[4]);
+        void* exported = module ? reinterpret_cast<void*>(GetProcAddress(module, "DllGetClassObject")) : nullptr;
+        if (!exported) return 8;
+        const auto get_class = reinterpret_cast<HRESULT (WINAPI*)(REFCLSID, REFIID, void**)>(exported);
+        ComPtr<IClassFactory> factory;
+        hr = get_class(id, IID_PPV_ARGS(&factory));
+        if (SUCCEEDED(hr)) hr = factory->CreateInstance(nullptr, IID_PPV_ARGS(&command));
+    } else {
+        hr = CoCreateInstance(id, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&command));
+    }
     if (FAILED(hr)) {
         std::printf("CoCreateInstance HRESULT 0x%08lX\n", static_cast<unsigned long>(hr));
         return 3;
@@ -71,16 +68,31 @@ int wmain(int argc, wchar_t* argv[]) {
     EXPCMDFLAGS flags = ECF_DEFAULT;
     if (FAILED(command->GetFlags(&flags)) || !(flags & ECF_HASSUBCOMMANDS)) return 4;
     if (FAILED(command->GetState(file.Get(), FALSE, &state)) || state != ECS_ENABLED ||
-        !count_subcommands(command.Get(), 4)) return 5;
+        !count_subcommands(command.Get(), 3)) return 5;
     if (FAILED(command->GetState(folder.Get(), FALSE, &state)) || state != ECS_ENABLED ||
         !count_subcommands(command.Get(), 2)) return 6;
     if (FAILED(command->GetState(local.Get(), FALSE, &state)) || state != ECS_HIDDEN) return 7;
+    if (module) {
+        CLSID overlay_id{};
+        CLSIDFromString(L"{f5098638-f77c-46e1-86c0-a4555a17699d}", &overlay_id);
+        void* exported = reinterpret_cast<void*>(GetProcAddress(module, "DllGetClassObject"));
+        const auto get_class = reinterpret_cast<HRESULT (WINAPI*)(REFCLSID, REFIID, void**)>(exported);
+        ComPtr<IClassFactory> factory;
+        if (FAILED(get_class(overlay_id, IID_PPV_ARGS(&factory)))) return 9;
+        ComPtr<IShellIconOverlayIdentifier> overlay;
+        if (FAILED(factory->CreateInstance(nullptr, IID_PPV_ARGS(&overlay)))) return 9;
+        const DWORD unlocked = FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+        if (overlay->IsMemberOf(argv[1], unlocked) != S_OK ||
+            overlay->IsMemberOf(argv[1], unlocked | FILE_ATTRIBUTE_OFFLINE) != S_FALSE ||
+            overlay->IsMemberOf(argv[1], FILE_ATTRIBUTE_ARCHIVE) != S_FALSE ||
+            overlay->IsMemberOf(argv[3], unlocked) != S_FALSE) return 10;
+    }
     const auto completed = Clock::now();
 
     using Ms = std::chrono::duration<double, std::milli>;
     std::printf("Native COM activation: %.2f ms; states and both submenus: %.2f ms\n",
                 Ms(activated - started).count(), Ms(completed - activated).count());
-    std::puts("Verified one menu class, four file actions, two folder actions and scope limited to PanshFS.");
+    std::puts("Verified one menu class, three file actions, two folder actions and scope limited to PanshFS.");
     command.Reset();
     local.Reset();
     folder.Reset();

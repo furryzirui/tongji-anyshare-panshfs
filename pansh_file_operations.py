@@ -11,6 +11,7 @@ from pansh_api import PanshAPI
 from pansh_content import CipherMatch, match_saved_keys, read_remote_range
 from pansh_keys import KeyState, KeyStore
 from pansh_manifests import FolderShares
+from pansh_names import locked_names
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,26 @@ def resolve_item(api: PanshAPI, path: str) -> CloudItem:
     name = parts[-1] if parts else paths.MOUNT
     if parts:
         remote += "/" + "/".join(parts)
-    return CloudItem.from_metadata(remote, name, api.resolve(remote))
+    try:
+        return CloudItem.from_metadata(remote, name, api.resolve(remote))
+    except FileNotFoundError:
+        if not name.casefold().endswith(paths.LOCKED_SUFFIX):
+            raise
+        parent = remote.rsplit("/", 1)[0]
+        listing = api.list_dir(api.resolve(parent)["docid"])
+        files = listing.get("files", [])
+        aliases = locked_names(files, listing.get("dirs", []))
+        for entry in files:
+            if aliases[entry["docid"]] != name:
+                continue
+            original = entry["name"]
+            candidate = f"{parent}/{original}"
+            item = CloudItem.from_metadata(candidate, original, api.resolve(candidate))
+            with httpx.Client(follow_redirects=True) as client:
+                if crypto.is_ciphertext(read_file_prefix(api, client, item), item.size):
+                    return item
+            break
+        raise
 
 
 @dataclass(frozen=True)

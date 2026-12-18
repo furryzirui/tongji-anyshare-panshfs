@@ -16,6 +16,8 @@ def main(argv=None) -> int:
     parser.add_argument("--keys", action="store_true", help="open encryption settings")
     parser.add_argument("--encrypt", metavar="PATH", help="encrypt a mounted file with a selected key")
     parser.add_argument("--decrypt", metavar="PATH", help="replace a mounted ciphertext with plaintext")
+    parser.add_argument("--file-crypto", metavar="PATH", help="change a file's encryption")
+    parser.add_argument("--open-encrypted", metavar="PATH", help="open an encrypted file from Explorer")
     parser.add_argument("--mount", metavar="DRIVE", help="override the mounted drive letter")
     parser.add_argument("--login", action="store_true", help="open the login dialog")
     parser.add_argument("--stop", action="store_true", help="ask the filesystem to stop")
@@ -24,6 +26,11 @@ def main(argv=None) -> int:
     parser.add_argument("--source", default="", help="share dialog source")
     args, _unknown = parser.parse_known_args(argv)
 
+    if args.open_encrypted and not args.mount:
+        from pathlib import PureWindowsPath
+        drive = PureWindowsPath(args.open_encrypted).drive
+        if re.fullmatch(r"[A-Za-z]:", drive):
+            args.mount = drive
     if args.mount:
         if not re.fullmatch(r"[A-Za-z]:", args.mount):
             parser.error("--mount must be a drive letter, such as P:")
@@ -48,9 +55,10 @@ def main(argv=None) -> int:
         run()
         return 0
 
-    if args.encrypt or args.decrypt:
+    if args.file_crypto or args.open_encrypted or args.encrypt or args.decrypt:
         from file_crypto_dialog import main as run
-        run(args.encrypt or args.decrypt, decrypt=args.decrypt is not None)
+        run(args.file_crypto or args.open_encrypted or args.encrypt or args.decrypt,
+            open_encrypted=bool(args.open_encrypted), prefer_plain=bool(args.decrypt))
         return 0
 
     if args.login:

@@ -266,10 +266,35 @@ class TransferTests(unittest.TestCase):
         unknown = ops._resolve("\\preserved.txt")
         self.assertTrue(unknown.attributes() & fs.CIPHER_ATTRIBUTE)
         self.assertIsNone(unknown.cipher_match)
-        self.assertTrue((point / "preserved.txt").stat().st_file_attributes & fs.LOCKED_ATTRIBUTE)
+        locked = point / "preserved.txt.psfenc"
+        listing = {entry["file_name"] for entry in ops.read_directory(ops._resolve("\\"), None)}
+        self.assertIn(locked.name, listing)
+        self.assertNotIn("preserved.txt", listing)
+        self.assertTrue(locked.stat().st_file_attributes & fs.LOCKED_ATTRIBUTE)
+        self.assertEqual(locked.read_bytes(), payload)
+        with patch.object(operations.httpx, "Client", side_effect=lambda **_: self.client()):
+            self.assertEqual(operations.resolve_item(self.api, paths.MOUNT + "\\preserved.txt.psfenc").docid,
+                             "Home/preserved.txt")
         self.assertEqual(ops.read(ops.open("\\preserved.txt", 0, 0), 0, len(payload)), payload)
-        (point / "preserved.txt").unlink()
+        locked.unlink()
         self.assertNotIn("Home/preserved.txt", self.api.objects)
+
+    def test_share_detects_actual_keys_without_rewriting_ciphertext(self):
+        self.api.add("Home/Send", None)
+        self.api.add("Home/Send/sample.txt", self.api.objects[self.remote][1])
+        self.api.add("Home/Send/plain.txt", self.plain)
+        raw = self.api.objects["Home/Send/sample.txt"][1]
+        with (patch.object(sharing, "KeyStore", side_effect=lambda: KeyStore(self.sender)),
+              patch.object(sharing.httpx, "Client", side_effect=lambda **_: self.client())):
+            source = sharing.share_source(self.api, paths.MOUNT + "\\Send")
+            self.assertTrue(source.encrypted and source.unlocked)
+            self.assertEqual(source.keys, (self.key,))
+            self.keys.remove(self.key.id)
+            locked = sharing.share_source(self.api, paths.MOUNT + "\\Send")
+            self.assertTrue(locked.encrypted)
+            self.assertFalse(locked.unlocked)
+        self.assertEqual(self.api.objects["Home/Send/sample.txt"][1], raw)
+        self.assertEqual(self.api.write_count, 0)
 
 
 if __name__ == "__main__":

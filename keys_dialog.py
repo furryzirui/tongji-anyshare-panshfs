@@ -110,14 +110,14 @@ class KeyDialog:
 
         def submit(_event=None):
             try:
-                key = self.store.add(name.get(), value.get("1.0", "end-1c"))
-                self._refresh(key.id)
+                keys = self.store.add_all(name.get(), value.get("1.0", "end-1c"))
+                self._refresh(keys[0].id)
             except (CryptError, sqlite3.Error) as exc:
                 messagebox.showerror("保存失败", str(exc), parent=window)
                 return
             window.destroy()
-            self.status.set(f"已保存「{key.name}」")
-            paths.refresh_explorer()
+            self.status.set(f"已保存「{keys[0].name}」" if len(keys) == 1 else f"已添加 {len(keys)} 把密钥")
+            paths.refresh_explorer(remote_change=True)
 
         ttk.Button(box, text="随机生成", command=generate).pack(side="left")
         ttk.Button(box, text="保存", command=submit).pack(side="right")
@@ -154,7 +154,7 @@ class KeyDialog:
             messagebox.showerror("删除失败", str(exc), parent=self.root)
             return
         self.status.set(f"已删除「{key.name}」")
-        paths.refresh_explorer()
+        paths.refresh_explorer(remote_change=True)
 
 
 def main() -> None:

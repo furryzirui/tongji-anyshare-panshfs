@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 APP_NAME = "PanshFS"
+LOCKED_SUFFIX = ".psfenc"
 TRAY_EXIT_EVENT_NAME = r"Local\PanshFS_TrayExit"
 
 
@@ -76,6 +77,16 @@ def mount_marker_name() -> str:
 
 def mount_marker():
     return _make_mutex(mount_marker_name())
+
+
+def mount_active(drive: str = MOUNT) -> bool:
+    kernel = ctypes.windll.kernel32
+    kernel.OpenMutexW.restype = ctypes.c_void_p
+    handle = kernel.OpenMutexW(0x00100000, False, ctypes.c_wchar_p(rf"Local\PanshFS_Mount_{drive[0].upper()}"))
+    if not handle:
+        return False
+    kernel.CloseHandle(ctypes.c_void_p(handle))
+    return True
 
 
 def _make_mutex(name: str):
