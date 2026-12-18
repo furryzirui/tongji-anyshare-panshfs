@@ -297,11 +297,14 @@ class PanshFS(BaseFileSystemOperations):
             if all(item.protection_known for item in items):
                 now = time.monotonic()
                 self._list_cache[cache_key] = (now, items)
-                if len(self._path_cache) + len(aliases) >= 8192:
+                if len(self._path_cache) + len(items) + len(aliases) >= 8192:
                     self._path_cache.clear()
+                key_ids = self._key_ids(state)
+                for child in items:
+                    self._path_cache[(child.path, key_ids, self._last_remote_change)] = (now, child)
                 for child in aliases:
                     alias = f"{ctx.path}/{child.display_name}"
-                    self._path_cache[(alias, self._key_ids(state), self._last_remote_change)] = (now, child)
+                    self._path_cache[(alias, key_ids, self._last_remote_change)] = (now, child)
         return items
 
     def _new_temp(self) -> str:

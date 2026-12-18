@@ -446,9 +446,10 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE IsMemberOf(PCWSTR path, DWORD attributes) override {
-        if ((attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE)) != 0 ||
-            !(attributes & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED)) return S_FALSE;
-        return on_panshfs(path) ? S_OK : S_FALSE;
+        if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE)) return S_FALSE;
+        // Explorer may omit the content-indexing flag. The drive caches the
+        // metadata of listed items, so checking the actual state stays local.
+        return query_status(path) == Status::unlocked ? S_OK : S_FALSE;
     }
 
 private:

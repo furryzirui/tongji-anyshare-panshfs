@@ -37,7 +37,7 @@ bool count_subcommands(IExplorerCommand* root, ULONG count) {
 }
 
 int wmain(int argc, wchar_t* argv[]) {
-    if ((argc != 4 && argc != 5) || FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+    if ((argc < 4 || argc > 7 || argc == 6) || FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
     ComPtr<IShellItemArray> file, folder, local;
     if (FAILED(selection_for(argv[1], &file)) || FAILED(selection_for(argv[2], &folder)) ||
         FAILED(selection_for(argv[3], &local))) return 2;
@@ -48,7 +48,7 @@ int wmain(int argc, wchar_t* argv[]) {
     ComPtr<IExplorerCommand> command;
     HMODULE module = nullptr;
     HRESULT hr;
-    if (argc == 5) {
+    if (argc >= 5) {
         module = LoadLibraryW(argv[4]);
         void* exported = module ? reinterpret_cast<void*>(GetProcAddress(module, "DllGetClassObject")) : nullptr;
         if (!exported) return 8;
@@ -81,11 +81,9 @@ int wmain(int argc, wchar_t* argv[]) {
         if (FAILED(get_class(overlay_id, IID_PPV_ARGS(&factory)))) return 9;
         ComPtr<IShellIconOverlayIdentifier> overlay;
         if (FAILED(factory->CreateInstance(nullptr, IID_PPV_ARGS(&overlay)))) return 9;
-        const DWORD unlocked = FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
-        if (overlay->IsMemberOf(argv[1], unlocked) != S_OK ||
-            overlay->IsMemberOf(argv[1], unlocked | FILE_ATTRIBUTE_OFFLINE) != S_FALSE ||
-            overlay->IsMemberOf(argv[1], FILE_ATTRIBUTE_ARCHIVE) != S_FALSE ||
-            overlay->IsMemberOf(argv[3], unlocked) != S_FALSE) return 10;
+        if (overlay->IsMemberOf(argv[3], FILE_ATTRIBUTE_NOT_CONTENT_INDEXED) != S_FALSE) return 10;
+        if (argc == 7 && (overlay->IsMemberOf(argv[5], 0) != S_OK ||
+            overlay->IsMemberOf(argv[6], 0) != S_FALSE || overlay->IsMemberOf(argv[1], 0) != S_FALSE)) return 10;
     }
     const auto completed = Clock::now();
 

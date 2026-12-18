@@ -29,6 +29,7 @@ function Set-EncryptedFileAssociation([bool]$RemoveAssociation, [string]$App) {
         $title = $classes.CreateSubKey($progId)
         try {
             $title.SetValue('', 'PanshFS Encrypted File')
+            $title.SetValue('AlwaysShowExt', '')
             $title.SetValue('InfoTip', 'PanshFS encrypted file. Double-click to open encryption settings for this file.')
         } finally { $title.Dispose() }
         $icon = $classes.CreateSubKey("$progId\DefaultIcon")
