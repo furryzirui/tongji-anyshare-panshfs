@@ -1,6 +1,7 @@
 """Create, import and manage local PanshFS keys."""
 import sqlite3
 import tkinter as tk
+from pathlib import PureWindowsPath
 from tkinter import messagebox, ttk
 
 import pansh_paths as paths
@@ -90,13 +91,15 @@ class KeyDialog:
         self.copy_btn.configure(state=state)
         self.remove_btn.configure(state=state)
 
-    def _add(self) -> None:
+    def _add(self, source: str | None = None) -> None:
         window = tk.Toplevel(self.root)
         window.title("添加密钥")
         window.transient(self.root)
         window.resizable(False, False)
         box = ttk.Frame(window, padding=14)
         box.pack(fill="both", expand=True)
+        if source:
+            ttk.Label(box, text=f"文件：{PureWindowsPath(source).name}", wraplength=350).pack(anchor="w", pady=(0, 8))
         ttk.Label(box, text="名称").pack(anchor="w")
         name = ttk.Entry(box, width=52)
         name.pack(fill="x", pady=(3, 8))
@@ -117,7 +120,8 @@ class KeyDialog:
                 return
             window.destroy()
             self.status.set(f"已保存「{keys[0].name}」" if len(keys) == 1 else f"已添加 {len(keys)} 把密钥")
-            paths.refresh_explorer(remote_change=True)
+            mounted_file = source if source and PureWindowsPath(source).drive.upper() == paths.MOUNT.upper() and paths.mount_active() else None
+            paths.refresh_explorer(mounted_file, remote_change=True)
 
         ttk.Button(box, text="随机生成", command=generate).pack(side="left")
         ttk.Button(box, text="保存", command=submit).pack(side="right")
@@ -157,12 +161,14 @@ class KeyDialog:
         paths.refresh_explorer(remote_change=True)
 
 
-def main() -> None:
+def main(*, add_for: str | None = None) -> None:
     root = tk.Tk()
     try:
         store = KeyStore()
         try:
-            KeyDialog(root, store)
+            dialog = KeyDialog(root, store)
+            if add_for:
+                root.after_idle(dialog._add, add_for)
             root.mainloop()
         finally:
             store.close()

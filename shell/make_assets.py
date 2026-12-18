@@ -20,7 +20,13 @@ def main(output: Path) -> None:
     draw.line((33, 20, 33, 34), fill="white", width=6)
     draw.rounded_rectangle((15, 32, 44, 53), radius=4, fill="white")
     draw.ellipse((26, 39, 33, 46), fill="#08766d")
-    icon.save(output.parent / "unlocked.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64)], bitmap_format="bmp")
+    # The shell can draw an overlay on a full icon-sized canvas. Keep the
+    # mark itself in the lower left and leave the rest transparent.
+    canvas = Image.new("RGBA", (256, 256))
+    badge = icon.resize((94, 94), Image.Resampling.LANCZOS)
+    canvas.alpha_composite(badge, (0, canvas.height - badge.height))
+    sizes = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
+    canvas.save(output.parent / "unlocked-corner.ico", sizes=[(size, size) for size in sizes], bitmap_format="bmp")
 
 if __name__ == "__main__":
     main(Path(sys.argv[1]))

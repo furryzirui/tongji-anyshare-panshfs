@@ -438,7 +438,7 @@ public:
         const auto* slash = wcsrchr(path, L'\\');
         if (!slash) return E_FAIL;
         const auto folder_length = static_cast<size_t>(slash - path + 1);
-        constexpr WCHAR badge[] = L"unlocked.ico";
+        constexpr WCHAR badge[] = L"unlocked-corner.ico";
         if (folder_length + std::size(badge) > static_cast<size_t>(count)) return E_FAIL;
         wcscpy_s(path + folder_length, static_cast<size_t>(count) - folder_length, badge);
         *index = 0;

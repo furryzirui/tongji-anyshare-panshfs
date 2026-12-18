@@ -14,6 +14,7 @@ def main(argv=None) -> int:
     parser.add_argument("--link-dl", nargs="?", const="", default=None,
                         help="open the share-link downloader (optional URL)")
     parser.add_argument("--keys", action="store_true", help="open encryption settings")
+    parser.add_argument("--add-key-for", metavar="PATH", help="open Add Key in encryption settings for a file")
     parser.add_argument("--encrypt", metavar="PATH", help="encrypt a mounted file with a selected key")
     parser.add_argument("--decrypt", metavar="PATH", help="replace a mounted ciphertext with plaintext")
     parser.add_argument("--file-crypto", metavar="PATH", help="change a file's encryption")
@@ -29,9 +30,11 @@ def main(argv=None) -> int:
     parser.add_argument("--source", default="", help="share dialog source")
     args, _unknown = parser.parse_known_args(argv)
 
-    if args.open_encrypted and not args.mount:
+    file_context = args.add_key_for or args.open_encrypted
+    if file_context and not args.mount:
         from pathlib import PureWindowsPath
-        drive = PureWindowsPath(args.open_encrypted).drive
+
+        drive = PureWindowsPath(file_context).drive
         if re.fullmatch(r"[A-Za-z]:", drive):
             args.mount = drive
     if args.mount:
@@ -61,9 +64,10 @@ def main(argv=None) -> int:
         run([args.link_dl] if args.link_dl else [])
         return 0
 
-    if args.keys:
+    if args.keys or args.add_key_for:
         from keys_dialog import main as run
-        run()
+
+        run(add_for=args.add_key_for)
         return 0
 
     if args.file_crypto or args.open_encrypted or args.encrypt or args.decrypt:

@@ -4,6 +4,16 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# The x86 setup may elevate x86 PowerShell. The native child inherits the
+# same token and writes the registry view that 64-bit Explorer reads.
+if (![Environment]::Is64BitProcess) {
+    $native = Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
+    $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $PSCommandPath + '"'
+    if ($Check) { $arguments += ' -Check' }
+    if ($Remove) { $arguments += ' -Remove' }
+    $child = Start-Process -FilePath $native -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
+    exit $child.ExitCode
+}
 $identity = '{4dcfde99-445b-41fb-bdf8-4f720b25dcda}'
 $handlers = 'SOFTWARE\Classes\*\shellex\PropertySheetHandlers'
 $classes = "HKLM:\SOFTWARE\Classes\CLSID\$identity"
@@ -17,8 +27,8 @@ $destination = Join-Path $env:ProgramFiles 'PanshFS Explorer'
 $certFile = Join-Path $PSScriptRoot 'PanshFS-LocalTest.cer'
 $msix = Join-Path $PSScriptRoot 'PanshFS.Explorer.msix'
 $dllSource = Join-Path $PSScriptRoot 'PanshExplorer.dll'
-$badgeSource = Join-Path $PSScriptRoot 'unlocked.ico'
-$badge = Join-Path $destination 'unlocked.ico'
+$badgeSource = Join-Path $PSScriptRoot 'unlocked-corner.ico'
+$badge = Join-Path $destination 'unlocked-corner.ico'
 
 function Remove-OwnedClass([string]$Class) {
     if (Test-Path -LiteralPath "$Class\InprocServer32") { Remove-Item -LiteralPath "$Class\InprocServer32" }
