@@ -1,37 +1,33 @@
-"""Explorer commands for explicitly changing a cloud file's encryption."""
-import os
+"""Explorer commands for changing a local or cloud file's encryption."""
 import queue
 import subprocess
 import threading
 import tkinter as tk
 from functools import partial
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from tkinter import filedialog, messagebox, ttk
+from pathlib import Path, PureWindowsPath
+from tkinter import messagebox, ttk
 
 import httpx
 
 import pansh_paths as paths
-from pansh_names import has_locked_suffix, strip_locked_suffix
+from pansh_names import strip_locked_suffix
 from pansh_api import AuthRequiredError, PanshAPI
-import pansh_crypt as pc
-from pansh_crypt import HEADER_SIZE, CryptError, decrypt_file_using_header
-from pansh_file_operations import inspect_file, resolve_item, transform_file
+from pansh_crypt import CryptError
+from pansh_file_operations import change_local_encryption, inspect_file, inspect_local_file, resolve_item, transform_file
 from pansh_keys import KeyStore
-from pansh_content import match_saved_keys
 from pansh_manifests import FolderShares, is_manifest
-from pansh_share_crypt import shared_file_header
 
 from .window import create_root, follow_width, pixels, size_window
 
 
 class FileCryptoDialog:
-    def __init__(self, root: tk.Tk, path: str, *, open_encrypted: bool, prefer_plain: bool):
+    def __init__(self, root: tk.Tk, path: str, *, prefer_plain: bool):
         self.root = root
         px = partial(pixels, root)
         self.path = path
         self.prefer_plain = prefer_plain
-        self.local_file = open_encrypted and not paths.mount_active()
+        drive = PureWindowsPath(path).drive.upper()
+        self.local_file = drive != paths.MOUNT.upper() or not paths.mount_active(drive)
         self.applied_key_id = None
         self.success = ""
         self.item = None
@@ -41,7 +37,7 @@ class FileCryptoDialog:
         self.running = False
         self.results = queue.Queue()
         self.log = paths.configure_logging("file-crypto")
-        root.title("PanshFS 解密文件" if self.local_file else "PanshFS 文件加解密")
+        root.title("PanshFS 文件加解密")
         root.protocol("WM_DELETE_WINDOW", self._close)
 
         body = ttk.Frame(root, padding=px(16))
@@ -58,7 +54,7 @@ class FileCryptoDialog:
         self.matched_label = ttk.Label(body, textvariable=self.matched)
         follow_width(self.matched_label, px(435))
         self.combo = ttk.Combobox(body, state="readonly", width=40)
-        self.target_label = ttk.Label(body, text="解密密钥" if self.local_file else "加密方式")
+        self.target_label = ttk.Label(body, text="加密方式")
         self.target_label.pack(anchor="w")
         self.combo.pack(fill="x", pady=(px(4), px(8)))
         self.combo.bind("<<ComboboxSelected>>", self._choice_changed)
@@ -66,7 +62,7 @@ class FileCryptoDialog:
         self.progress.pack(fill="x", pady=(0, px(12)))
         actions = ttk.Frame(body)
         actions.pack(fill="x")
-        self.action = ttk.Button(actions, text="另存解密副本…" if self.local_file else "应用", state="disabled", command=self._apply)
+        self.action = ttk.Button(actions, text="应用", state="disabled", command=self._apply)
         self.action.pack(side="left")
         ttk.Button(actions, text="加密设置…", command=self._settings).pack(side="left", padx=px(6))
         self.refresh = ttk.Button(actions, text="重新检查", command=self._refresh)
@@ -114,11 +110,12 @@ class FileCryptoDialog:
                     self.combo.configure(state="readonly")
                 self._choice_changed()
             elif isinstance(error, FileNotFoundError):
-                self.status.set("云端找不到该文件，或当前账号无权访问")
+                self.status.set("找不到本地文件" if self.local_file else "云端找不到该文件，或当前账号无权访问")
             elif isinstance(error, CryptError):
                 self.status.set(str(error))
             else:
-                self.status.set("操作失败，请检查网络或打开 PanshFS 日志查看详情")
+                self.status.set("无法写入本地文件，请检查文件或目录权限" if self.local_file
+                                else "操作失败，请检查网络或打开 PanshFS 日志查看详情")
         self.root.after(60, self._poll)
 
     def _refresh(self) -> None:
@@ -132,11 +129,10 @@ class FileCryptoDialog:
             try:
                 state = store.snapshot()
                 if self.local_file:
-                    with open(self.path, "rb") as handle:
-                        prefix = handle.read(HEADER_SIZE)
-                    pc.parse_base_prefix(prefix)
-                    match = match_saved_keys(prefix, Path(self.path).stat().st_size, state)
-                    return None, state, match
+                    file = Path(self.path)
+                    if not file.is_file():
+                        raise FileNotFoundError(self.path)
+                    return file, state, inspect_local_file(file, state)
                 api = PanshAPI()
                 try:
                     item = resolve_item(api, self.path)
@@ -156,17 +152,6 @@ class FileCryptoDialog:
         px = partial(pixels, self.root)
         self.item, state, self.protected = result
         self.keys = list(state.keys)
-        if self.local_file:
-            self.combo.configure(values=[key.label() for key in self.keys], state="readonly" if self.keys else "disabled")
-            if self.keys:
-                matched = self.protected
-                self.combo.current(next((i for i, key in enumerate(self.keys) if matched and key.id == matched.key.id), 0))
-                if matched:
-                    self.matched.set(f"匹配密钥：{matched.key.label()}")
-                    self.matched_label.pack(fill="x", pady=(0, px(8)), before=self.target_label)
-            self.status.set("选择密钥，然后另存解密后的文件" if self.keys else "请先在加密设置中添加密钥")
-            self._choice_changed()
-            return
         protected = self.protected
         values = ["不加密", *(key.label() for key in self.keys)]
         self.combo.configure(values=values, state="readonly")
@@ -176,7 +161,8 @@ class FileCryptoDialog:
             self.combo.current(0)
             self.combo.configure(state="disabled")
             return
-        self.status.set(self.success or ("已解锁 · 云端为密文" if protected.ciphertext else "明文"))
+        location = "本地" if self.local_file else "云端"
+        self.status.set(self.success or (f"已解锁 · {location}为密文" if protected.ciphertext else "明文"))
         self.success = ""
         if protected.match:
             self.matched.set(f"匹配密钥：{protected.match.key.label()}")
@@ -198,10 +184,6 @@ class FileCryptoDialog:
 
     def _choice_changed(self, _event=None) -> None:
         index = self.combo.current()
-        if self.local_file:
-            enabled = not self.busy and index >= 0
-            self.action.configure(state="normal" if enabled else "disabled")
-            return
         protected = self.protected
         if self.busy or index < 0 or protected is None or (protected.ciphertext and not protected.match):
             self.action.configure(state="disabled")
@@ -210,59 +192,39 @@ class FileCryptoDialog:
             enabled = protected.ciphertext
         else:
             match = protected.match
-            # Choosing the existing key also lets users rename a legacy
-            # encrypted object metadata-only, leaving existing shares intact.
-            unchanged = match and match.owns_header and match.key.id == self.keys[index - 1].id
-            enabled = not unchanged or not has_locked_suffix(self.item.name)
+            enabled = not (match and match.owns_header and match.key.id == self.keys[index - 1].id)
         self.action.configure(state="normal" if enabled else "disabled")
 
     def _apply(self) -> None:
         if self.busy or self.action.instate(["disabled"]):
             return
         index = self.combo.current()
-        if self.local_file:
-            self._save_local(self.keys[index])
-            return
+        item = self.item
         if index == 0:
-            if not messagebox.askyesno("解密云端文件", f"将「{self.item.name}」的当前云端版本改为明文？",
+            message = (f"将本地文件「{item.name}」替换为明文并移除 .psfenc 后缀？" if self.local_file
+                       else f"将「{item.name}」的当前云端版本改为明文？")
+            if not messagebox.askyesno("解密文件", message,
                                        default="no", parent=self.root):
                 return
             key_id = None
         else:
             key_id = self.keys[index - 1].id
-        item = self.item
         self.applied_key_id = key_id
-        self._run(lambda: transform_file(self.path, item, key_id=key_id), self._finished,
-                  "正在处理文件并上传新版本…", mutation=True)
+        if self.local_file:
+            self._run(lambda: change_local_encryption(item, key_id=key_id), self._finished,
+                      "正在处理本地文件…", mutation=True)
+        else:
+            self._run(lambda: transform_file(self.path, item, key_id=key_id), self._finished,
+                      "正在处理文件并上传新版本…", mutation=True)
 
     def _finished(self, item) -> None:
-        self.path = str(Path(self.path).with_name(item.name))
-        shown_name = item.name if self.applied_key_id is None else strip_locked_suffix(item.name)
+        self.path = str(item) if self.local_file else str(Path(self.path).with_name(item.name))
+        shown_name = item.name if self.local_file or self.applied_key_id is None else strip_locked_suffix(item.name)
         self.path_display.set(str(Path(self.path).with_name(shown_name)))
-        self.success = "云端当前版本已解密" if self.applied_key_id is None else "云端当前版本已加密"
+        action = "解密" if self.applied_key_id is None else "加密"
+        self.success = f"本地文件已{action}" if self.local_file else f"云端当前版本已{action}"
         self.prefer_plain = False
         self._refresh()
-
-    def _save_local(self, key) -> None:
-        source = Path(self.path)
-        name = strip_locked_suffix(source.name)
-        value = filedialog.asksaveasfilename(title="另存解密副本", initialfile=name, initialdir=source.parent, parent=self.root)
-        if not value:
-            return
-        dest = Path(value)
-        if dest.resolve() == source.resolve():
-            self.status.set("请选择不同的输出文件名")
-            return
-
-        def work():
-            with source.open("rb") as handle:
-                header, _ = shared_file_header(handle.read(HEADER_SIZE), key.export_text())
-            with TemporaryDirectory(prefix="panshfs-", dir=dest.parent) as tmp:
-                output = Path(tmp) / "data"
-                decrypt_file_using_header(source, output, header)
-                os.replace(output, dest)
-
-        self._run(work, lambda _: self.status.set("已保存解密副本"), "正在解密…", mutation=True)
 
     def _settings(self) -> None:
         if not self.busy:
@@ -277,7 +239,7 @@ class FileCryptoDialog:
             self.root.destroy()
 
 
-def main(path: str, *, open_encrypted=False, prefer_plain=False) -> None:
+def main(path: str, *, prefer_plain=False) -> None:
     root = create_root()
-    FileCryptoDialog(root, path, open_encrypted=open_encrypted, prefer_plain=prefer_plain)
+    FileCryptoDialog(root, path, prefer_plain=prefer_plain)
     root.mainloop()

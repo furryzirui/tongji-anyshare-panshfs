@@ -175,7 +175,7 @@ class PanshFS(BaseFileSystemOperations):
         return tuple(key.id for key in state.keys)
 
     def _inspect_content(self, ctx: Ctx, state: KeyState) -> Ctx:
-        if ctx.is_dir or ctx.remote_size < pc.HEADER_SIZE or is_manifest(ctx.display_name or ""):
+        if ctx.is_dir or ctx.remote_size < pc.HEADER_SIZE or not has_locked_suffix(ctx.path):
             return ctx
         cache_key = (ctx.docid, ctx.rev, ctx.modified, ctx.remote_size, self._key_ids(state))
         now = time.monotonic()
@@ -313,7 +313,8 @@ class PanshFS(BaseFileSystemOperations):
             name = item.get("name", "")
             if not is_manifest(name):
                 items.append(self._metadata_ctx(f"{ctx.path}/{name}", item, name))
-        candidates = [item for item in items if not item.is_dir and item.remote_size >= pc.HEADER_SIZE]
+        candidates = [item for item in items
+                      if not item.is_dir and item.remote_size >= pc.HEADER_SIZE and has_locked_suffix(item.path)]
         if candidates:
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(lambda item: self._inspect_content(item, state), candidates))

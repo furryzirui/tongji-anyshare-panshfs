@@ -30,7 +30,7 @@ def main(argv=None) -> int:
     parser.add_argument("--source", default="", help="share dialog source")
     args, _unknown = parser.parse_known_args(argv)
 
-    file_context = args.add_key_for or args.open_encrypted
+    file_context = args.add_key_for or args.open_encrypted or args.file_crypto or args.encrypt or args.decrypt
     if file_context and not args.mount:
         from pathlib import PureWindowsPath
 
@@ -73,7 +73,7 @@ def main(argv=None) -> int:
     if args.file_crypto or args.open_encrypted or args.encrypt or args.decrypt:
         from pansh_ui.file_crypto_dialog import main as run
         run(args.file_crypto or args.open_encrypted or args.encrypt or args.decrypt,
-            open_encrypted=bool(args.open_encrypted), prefer_plain=bool(args.decrypt))
+            prefer_plain=bool(args.decrypt or args.open_encrypted))
         return 0
 
     if args.login:

@@ -1,5 +1,5 @@
 ; Offline Windows 11 x64 preview installer.
-#define AppVersion "0.3.6"
+#define AppVersion "0.3.7"
 
 [Setup]
 SourceDir=..

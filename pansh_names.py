@@ -1,9 +1,10 @@
 """Cloud ciphertext names and the aliases presented by the drive."""
-from hashlib import sha256
 from ntpath import splitext
 
 from pansh_crypt import CryptError
 from pansh_paths import LOCKED_SUFFIX
+
+MAX_NAME_BYTES = 255 * 2
 
 
 def has_locked_suffix(name: str) -> bool:
@@ -11,14 +12,14 @@ def has_locked_suffix(name: str) -> bool:
 
 
 def strip_locked_suffix(name: str) -> str:
-    if has_locked_suffix(name) and len(name) > len(LOCKED_SUFFIX):
-        return name[:-len(LOCKED_SUFFIX)]
+    if has_locked_suffix(name):
+        return name[:-len(LOCKED_SUFFIX)] or "decrypted"
     return name
 
 
 def encrypted_name(name: str) -> str:
     result = name + LOCKED_SUFFIX
-    if len(result.encode("utf-16-le")) > 510:
+    if len(result.encode("utf-16-le")) > MAX_NAME_BYTES:
         raise CryptError("文件名过长，请先缩短文件名再加密")
     return result
 
@@ -27,20 +28,22 @@ def ciphertext_name(name: str) -> str:
     return name if has_locked_suffix(name) else encrypted_name(name)
 
 
-def _available(name: str, occupied: set[str], docid: str) -> str:
-    if name.casefold() not in occupied and len(name.encode("utf-16-le")) <= 510:
+def available_name(name: str, occupied: set[str]) -> str:
+    """Choose a free Windows filename from a set of case-folded names."""
+    if name.casefold() not in occupied and len(name.encode("utf-16-le")) <= MAX_NAME_BYTES:
         return name
     stem, extension = splitext(name)
-    if len(extension.encode("utf-16-le")) > 80:
+    if len(extension.encode("utf-16-le")) > MAX_NAME_BYTES - 32:
         stem, extension = name, ""
-    stem = stem.encode("utf-16-le")[:350].decode("utf-16-le", errors="ignore")
-    stem += "~" + sha256(docid.encode()).hexdigest()[:12]
-    candidate = stem + extension
-    index = 2
-    while candidate.casefold() in occupied:
-        candidate = f"{stem}-{index}{extension}"
-        index += 1
-    return candidate
+    stem_bytes = stem.encode("utf-16-le")
+    for index in range(1, 10000):
+        tail = f" ({index}){extension}"
+        room = MAX_NAME_BYTES - len(tail.encode("utf-16-le"))
+        prefix = stem_bytes[:room].decode("utf-16-le", errors="ignore").rstrip(" .") or "_"
+        candidate = prefix + tail
+        if candidate.casefold() not in occupied:
+            return candidate
+    raise CryptError("无法为同名文件生成新名称")
 
 
 def file_view_names(files, directories) -> dict[str, tuple[str, str]]:
@@ -54,15 +57,13 @@ def file_view_names(files, directories) -> dict[str, tuple[str, str]]:
     for item in sorted(files, key=lambda entry: (entry["name"].casefold(), entry["docid"])):
         name, docid = item["name"], item["docid"]
         if has_locked_suffix(name):
-            unlocked = _available(strip_locked_suffix(name), occupied, docid)
+            unlocked = available_name(strip_locked_suffix(name), occupied)
             occupied.add(unlocked.casefold())
             names[docid] = name, unlocked
         else:
-            locked = _available(name + LOCKED_SUFFIX, occupied, docid)
-            occupied.add(locked.casefold())
-            names[docid] = locked, name
+            names[docid] = name, name
     return names
 
 
 def alias_target(name, files, names):
-    return next((item for item in files if name in names[item["docid"]] and name != item["name"]), None)
+    return next((item for item in files if name == names[item["docid"]][1] and name != item["name"]), None)

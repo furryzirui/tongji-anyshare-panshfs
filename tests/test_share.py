@@ -8,7 +8,7 @@ import httpx
 
 import pansh_share as ps
 from pansh_keys import KeyStore, random_key_text
-from pansh_names import encrypted_name, file_view_names
+from pansh_names import available_name, encrypted_name, file_view_names
 from pansh_ui.share_contacts import ShareContacts
 
 
@@ -89,14 +89,18 @@ class ShareTests(unittest.TestCase):
         files = [{"name": "report.docx", "docid": "a"}, {"name": "report.docx.psfenc", "docid": "b"},
                  {"name": "名" * 248 + ".txt", "docid": "c"}]
         aliases = file_view_names(files, ())
-        self.assertNotEqual(aliases["a"][0], files[1]["name"])
-        self.assertNotEqual(aliases["b"][1], files[0]["name"])
+        self.assertEqual(aliases["a"], ("report.docx", "report.docx"))
+        self.assertEqual(aliases["b"], ("report.docx.psfenc", "report (1).docx"))
         for locked, unlocked in aliases.values():
-            self.assertTrue(locked.endswith(".psfenc"))
             self.assertLessEqual(len(locked.encode("utf-16-le")), 510)
             self.assertLessEqual(len(unlocked.encode("utf-16-le")), 510)
         self.assertEqual(aliases["b"][0], files[1]["name"])
         self.assertEqual(encrypted_name("real.psfenc"), "real.psfenc.psfenc")
+        self.assertEqual(available_name("Report.docx", {"report.docx", "report (1).docx"}), "Report (2).docx")
+        long_name = "文" * 250 + ".docx"
+        next_name = available_name(long_name, {long_name.casefold()})
+        self.assertEqual(len(next_name.encode("utf-16-le")), 510)
+        self.assertTrue(next_name.endswith(" (1).docx"))
 
 
 if __name__ == "__main__":

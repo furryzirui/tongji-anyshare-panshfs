@@ -44,12 +44,12 @@ def _delete(path: str, name: str) -> bool:
 def register() -> None:
     extension = f"{CLASSES}\\{LOCKED_SUFFIX}"
     prog = f"{CLASSES}\\{PROG_ID}"
-    command = subprocess.list2cmdline(launch_args("--add-key-for")) + ' "%1"'
+    command = subprocess.list2cmdline(launch_args("--open-encrypted")) + ' "%1"'
     icon = f'"{resource_path("panshfs.ico")}",0'
     values = [
         (prog, "", TITLE),
         (prog, "AlwaysShowExt", ""),
-        (prog, "InfoTip", "双击打开 PanshFS 加密设置并添加密钥"),
+        (prog, "InfoTip", "双击打开 PanshFS 文件加解密"),
         (prog + r"\DefaultIcon", "", icon),
         (prog + r"\shell\open\command", "", command),
         (APP, "FriendlyAppName", "PanshFS"),

@@ -64,8 +64,7 @@ def share_source(api: PanshAPI, path: str, *, required: CloudItem | None = None)
             # Folder links can contain a mixture of encrypted and plaintext files.
             matches = {}
             for item, _ in files:
-                prefix = read_file_prefix(api, client, item)
-                protection = inspect_prefix(item, prefix, state, shares)
+                protection = inspect_file(api, client, item, state, shares)
                 if protection.ciphertext:
                     if protection.match is None:
                         return ShareSource(source, True, False)

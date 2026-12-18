@@ -56,7 +56,8 @@ Tongji AnyShare (yunpan.tongji.edu.cn)
 
 - The tray shows the used and total personal AnyShare quota. Signing in mounts the drive and signing out unmounts it. **打开云盘** opens the drive.
 - In **加密设置** (Encryption settings), use **添加密钥** (Add key) to paste a key or full share message or generate a key. The list shows masked previews. Select an upload key and enable **新增文件自动加密** to encrypt new and copied files before upload. Existing PanshFS ciphertext is uploaded byte for byte.
-- Newly uploaded or rewritten ciphertext has a `.psfenc` suffix in AnyShare. When a key matches, the mounted drive hides that suffix in the display name and serves the decrypted view without modifying the cloud object. Double-click a locked file to open **Add Key** in PanshFS encryption settings. Selecting the current key for a legacy encrypted object can rename it without writing another version.
+- Encrypted files use `.psfenc`. When a key matches, the mounted drive hides that suffix in the display name and serves the decrypted view without modifying the cloud object. Colliding display names use short numbers such as `Report (1).docx`.
+- Double-click `.psfenc` to open **File Encryption**. The dialog updates local and cloud files in place. Choose a key to encrypt or change keys, or choose **No Encryption** to replace the encrypted file with plaintext. If the output name is occupied, PanshFS adds a short number and keeps the other file.
 - In the modern Windows 11 context menu, open **PanshFS → 文件加解密** (File encryption). Select a key to encrypt or change keys, or select **不加密** and confirm to replace the cloud version with plaintext.
 - The Windows user profile protects the local key store with DPAPI. To regain access after deleting a key, import a saved copy of that key. The previous Vault folder appears as an ordinary folder. The Vault manager and recovery-key workflow have been removed.
 
@@ -81,7 +82,7 @@ py -3.11 -m venv .venv
 .\build.ps1
 ```
 
-The build produces `dist\PanshFS-Setup-0.3.6-Preview-x64.exe`. Setup installs to `%LOCALAPPDATA%\Programs\PanshFS Test` and retains the existing login and key store. Start the app from the installer or the **PanshFS 测试版** Start shortcut. Restart Windows Explorer if it still displays the previous unlock badge.
+The build produces `dist\PanshFS-Setup-0.3.7-Preview-x64.exe`. Setup installs to `%LOCALAPPDATA%\Programs\PanshFS Test` and retains the existing login and key store. Start the app from the installer or the **PanshFS 测试版** Start shortcut. Restart Windows Explorer if it still displays the previous unlock badge.
 
 To run directly from source, use `.venv\Scripts\python.exe panshfs_main.py --tray`. The Windows 11 menu uses the deployed app and shell extension. Use `.\packaging\install-explorer.ps1 -Uninstall` to unregister that extension.
 

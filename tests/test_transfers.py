@@ -117,8 +117,8 @@ class TransferTests(unittest.TestCase):
         self.addCleanup(self.keys.close)
         self.key = self.keys.generate("Shared files")
         self.plain = b"sample content\x00" * 400
-        self.path = paths.MOUNT + "\\sample.txt"
-        self.remote = "Home/sample.txt"
+        self.path = paths.MOUNT + "\\sample.txt.psfenc"
+        self.remote = "Home/sample.txt.psfenc"
         self.api.add(self.remote, self.encrypted(self.plain))
         self.enterContext(patch.object(paths, "TMP_DIR", self.root))
         self.enterContext(patch.object(paths, "ensure_dirs"))
@@ -151,8 +151,8 @@ class TransferTests(unittest.TestCase):
             with self.assertRaises(sharing.ExistingShareKey):
                 sharing._share_file(self.api, client, expected, self.keys.snapshot(), shares, "other recipient key")
             self.assertEqual(self.api.write_count, 1)
-            self.api.transfer(self.remote, "Home/Transferred.txt")
-            transferred = operations.resolve_item(self.api, paths.MOUNT + "\\Transferred.txt")
+            self.api.transfer(self.remote, "Home/Transferred.txt.psfenc")
+            transferred = operations.resolve_item(self.api, paths.MOUNT + "\\Transferred.txt.psfenc")
             receiver = KeyStore(self.receiver)
             self.addCleanup(receiver.close)
             raw = self.api.objects[transferred.docid][1]
@@ -170,7 +170,7 @@ class TransferTests(unittest.TestCase):
     def test_folder_transfer_uses_manifest_in_ancestor(self):
         for folder in ("Home/Send", "Home/Send/Sub"):
             self.api.add(folder, None)
-        self.api.add("Home/Send/Sub/encrypted.txt", self.api.objects[self.remote][1])
+        self.api.add("Home/Send/Sub/encrypted.txt.psfenc", self.api.objects[self.remote][1])
         self.api.add("Home/Send/plain.txt", self.plain)
         origin = operations.resolve_item(self.api, paths.MOUNT + "\\Send")
         selected = self.keys.generate("Key for the folder recipient")
@@ -183,7 +183,7 @@ class TransferTests(unittest.TestCase):
             receiver = KeyStore(self.receiver)
             self.addCleanup(receiver.close)
             imported = receiver.add("First link", first)
-            path = paths.MOUNT + "\\Transferred\\Sub\\encrypted.txt"
+            path = paths.MOUNT + "\\Transferred\\Sub\\encrypted.txt.psfenc"
             item = operations.resolve_item(self.api, path)
             view = operations.inspect_file(self.api, client, item, receiver.snapshot(), shares)
             self.assertTrue(view.ciphertext)
@@ -220,17 +220,50 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(decrypted.name, "sample.txt")
         self.assertEqual(self.api.objects[expected.docid][1], self.plain)
 
-    def test_legacy_name_migration_uses_existing_key_and_keeps_version(self):
+    def test_cloud_decryption_numbers_conflicts(self):
+        self.api.add("Home/sample.txt", b"original")
+        self.api.add("Home/sample (1).txt", b"older copy")
         old = operations.resolve_item(self.api, self.path)
-        raw = self.api.objects[old.docid]
         with (patch.object(operations, "PanshAPI", return_value=self.api),
               patch.object(operations, "KeyStore", side_effect=lambda: KeyStore(self.sender)),
               patch.object(operations.httpx, "Client", side_effect=lambda **_: self.client())):
-            changed = operations.transform_file(self.path, old, key_id=self.key.id)
-        self.assertEqual(changed.name, "sample.txt.psfenc")
+            shown = operations.resolve_item(self.api, paths.MOUNT + "\\sample (2).txt")
+            self.assertEqual(shown.docid, old.docid)
+            changed = operations.transform_file(self.path, old, key_id=None)
+        self.assertEqual(changed.name, "sample (2).txt")
         self.assertEqual(old.docid, changed.docid)
-        self.assertEqual(self.api.objects[old.docid], raw)
-        self.assertEqual(self.api.write_count, 0)
+        self.assertEqual(self.api.objects[old.docid][1], self.plain)
+        self.assertEqual(self.api.objects["Home/sample.txt"][1], b"original")
+        self.assertEqual(self.api.objects["Home/sample (1).txt"][1], b"older copy")
+
+    def test_local_encryption_and_decryption_use_the_same_flow_without_cloud(self):
+        original = self.root / "local.txt"
+        original.write_bytes(self.plain)
+        second = self.keys.generate("Replacement")
+        with (patch.object(operations, "PanshAPI", side_effect=AssertionError("local work used AnyShare")),
+              patch.object(operations, "KeyStore", side_effect=lambda: KeyStore(self.sender))):
+            locked = operations.change_local_encryption(original, key_id=self.key.id)
+            self.assertEqual(locked.name, "local.txt.psfenc")
+            self.assertFalse(original.exists())
+            self.assertEqual(operations.change_local_encryption(locked, key_id=second.id), locked)
+            original.write_bytes(b"original file that must not be overwritten")
+            plain = operations.change_local_encryption(locked, key_id=None)
+            self.assertEqual(plain.name, "local (1).txt")
+            self.assertFalse(locked.exists())
+            self.assertEqual(plain.read_bytes(), self.plain)
+            self.assertEqual(original.read_bytes(), b"original file that must not be overwritten")
+
+    def test_damaged_local_ciphertext_leaves_original_file_in_place(self):
+        locked = self.root / "broken.txt.psfenc"
+        data = self.encrypted(self.plain)
+        damaged = data[:-1] + bytes([data[-1] ^ 1])
+        locked.write_bytes(damaged)
+        with patch.object(operations, "KeyStore", side_effect=lambda: KeyStore(self.sender)):
+            with self.assertRaises(crypto.CryptError):
+                operations.change_local_encryption(locked, key_id=None)
+        self.assertEqual(locked.read_bytes(), damaged)
+        self.assertFalse((self.root / "broken.txt").exists())
+        self.assertEqual(list(self.root.glob(".panshfs-*")), [])
 
     def test_failed_named_upload_restores_filename_and_leaves_revision(self):
         old = operations.resolve_item(self.api, self.path)
@@ -239,14 +272,14 @@ class TransferTests(unittest.TestCase):
         saved = self.api.objects[old.docid]
         with patch.object(self.api, "upload", side_effect=OSError("interrupted before writing")):
             with self.assertRaises(OSError):
-                operations.upload_named_revision(self.api, old, plain, "sample.txt.psfenc")
+                operations.upload_named_revision(self.api, old, plain, "sample.txt")
         self.assertEqual(self.api.resolve(old.remote)["docid"], old.docid)
         self.assertEqual(self.api.objects[old.docid], saved)
-        self.api.add("Home/sample.txt.psfenc", b"existing different file")
+        self.api.add("Home/sample.txt", b"existing different file")
         with self.assertRaises(FileExistsError):
-            operations.upload_named_revision(self.api, old, plain, "sample.txt.psfenc")
+            operations.upload_named_revision(self.api, old, plain, "sample.txt")
         self.assertEqual(self.api.objects[old.docid], saved)
-        self.assertEqual(self.api.objects["Home/sample.txt.psfenc"][1], b"existing different file")
+        self.assertEqual(self.api.objects["Home/sample.txt"][1], b"existing different file")
 
     def test_edit_preserves_selected_share_key(self):
         recipient = self.keys.generate("Key selected for sharing")
@@ -352,9 +385,9 @@ class TransferTests(unittest.TestCase):
 
     def test_share_detects_actual_keys_without_rewriting_ciphertext(self):
         self.api.add("Home/Send", None)
-        self.api.add("Home/Send/sample.txt", self.api.objects[self.remote][1])
+        self.api.add("Home/Send/sample.txt.psfenc", self.api.objects[self.remote][1])
         self.api.add("Home/Send/plain.txt", self.plain)
-        raw = self.api.objects["Home/Send/sample.txt"][1]
+        raw = self.api.objects["Home/Send/sample.txt.psfenc"][1]
         with (patch.object(sharing, "KeyStore", side_effect=lambda: KeyStore(self.sender)),
               patch.object(sharing.httpx, "Client", side_effect=lambda **_: self.client())):
             source = sharing.share_source(self.api, paths.MOUNT + "\\Send")
@@ -364,7 +397,7 @@ class TransferTests(unittest.TestCase):
             locked = sharing.share_source(self.api, paths.MOUNT + "\\Send")
             self.assertTrue(locked.encrypted)
             self.assertFalse(locked.unlocked)
-        self.assertEqual(self.api.objects["Home/Send/sample.txt"][1], raw)
+        self.assertEqual(self.api.objects["Home/Send/sample.txt.psfenc"][1], raw)
         self.assertEqual(self.api.write_count, 0)
 
 
