@@ -25,6 +25,7 @@ import pansh_crypt as pc
 import pansh_share as ps
 import pansh_share_crypt as psc
 from pansh_api import AuthRequiredError, PanshAPI
+from pansh_file_operations import require_current
 
 PERM_TIERS = {
     "仅在线预览": dict(preview=True, download=False, upload=False, delete=False),
@@ -34,7 +35,7 @@ PERM_TIERS = {
 }
 
 
-def copy_to_clipboard(text: str) -> bool:
+def copy_to_clipboard(text: str, owner: int) -> bool:
     """Set CF_UNICODETEXT directly; avoids Tk's delayed-render clipboard."""
     CF_UNICODETEXT = 13
     GMEM_MOVEABLE = 0x0002
@@ -55,13 +56,14 @@ def copy_to_clipboard(text: str) -> bool:
     u32.CloseClipboard.restype = ctypes.c_bool
     buf = (text + "\0").encode("utf-16-le")
     for _ in range(5):
-        if u32.OpenClipboard(None):
+        if u32.OpenClipboard(owner):
             break
         time.sleep(0.05)
     else:
         return False
     try:
-        u32.EmptyClipboard()
+        if not u32.EmptyClipboard():
+            return False
         handle = k32.GlobalAlloc(GMEM_MOVEABLE, len(buf))
         if not handle:
             return False
@@ -190,9 +192,10 @@ class ShareDialog:
         self._busy = False
         self._closed = False
         self._pending_link: ps.ShareLink | None = None
-        self.vault_target = False
-        self.target_rev = ""
-        self._vault_share_password = ""
+        self.encrypted_target = False
+        self.share_source: psc.ShareSource | None = None
+        self._resolved_path = ""
+        self._copied_link_password = ""
         self.crypto_out_var = tk.StringVar()
         self.crypto_var = tk.StringVar()
 
@@ -214,8 +217,6 @@ class ShareDialog:
         self.root.after(100, self._poll)
         self._focus()
         self._submit_init()
-        if initial_path:
-            self.root.after(400, self._resolve_path_async)
 
     # ---------- UI ----------
 
@@ -287,11 +288,11 @@ class ShareDialog:
         ttk.Checkbutton(perm_frame, text="上传", variable=self.upload_var).pack(side="left", padx=(8, 0))
 
         self.crypto_frame = ttk.Frame(self.anon_frame)
-        ttk.Label(self.crypto_frame, text="加密分享密码").pack(side="left")
+        ttk.Label(self.crypto_frame, text="文件夹分享密码").pack(side="left")
         self.crypto_entry = ttk.Entry(self.crypto_frame, textvariable=self.crypto_var, show="*", width=24)
         self.crypto_entry.pack(side="left", padx=(6, 0))
         ttk.Button(self.crypto_frame, text="生成", command=self._gen_crypto).pack(side="left", padx=(6, 0))
-        ttk.Label(self.crypto_frame, text="（独立于链接访问密码，至少 8 位，只显示这一次）",
+        ttk.Label(self.crypto_frame, text="（至少 8 位）",
                   foreground="#666").pack(side="left", padx=(6, 0))
         self.anon_frame.columnconfigure(1, weight=1)
 
@@ -379,19 +380,19 @@ class ShareDialog:
         self.crypto_var.set("".join(secrets.choice(alphabet) for _ in range(16)))
 
     def _apply_mode(self) -> None:
-        if self.vault_target and self.mode_var.get() != "anonymous":
+        if self.encrypted_target and self.mode_var.get() != "anonymous":
             self.mode_var.set("anonymous")
         if self.mode_var.get() == "anonymous":
             self.real_frame.pack_forget()
             self.anon_frame.pack(fill="both", expand=True)
             required = self.anon_policy.must_set_password
             self.password_label.configure(text="密码（必填）" if required else "密码")
-            if self.vault_target:
+            if self.encrypted_target and self.target.is_dir:
                 self.crypto_frame.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(8, 0))
-                self.create_btn.configure(text="创建加密分享链接")
             else:
                 self.crypto_frame.grid_remove()
-                self.create_btn.configure(text="创建匿名链接")
+            button_text = "创建加密分享链接" if self.encrypted_target else "创建匿名链接"
+            self.create_btn.configure(text=button_text)
         else:
             self.anon_frame.pack_forget()
             self.real_frame.pack(fill="both", expand=True)
@@ -570,57 +571,41 @@ class ShareDialog:
         if not self.api:
             self._set_status("正在连接 AnyShare…")
             return
-        if psc.is_vault_path(self.api, path):
-            self._submit(lambda: self._resolve_vault_target(path),
-                         self._on_target, self._on_path_error)
-        else:
-            self._submit(lambda: ps.resolve_target(path, api=self.api),
-                         self._on_target, self._on_path_error)
+        def resolve():
+            return psc.share_source(self.api, path)
 
-    def _resolve_vault_target(self, path: str):
-        info, parts, remote = psc.resolve_vault_target(self.api, path)
-        is_dir = info.get("size", 0) == -1
-        name = parts[-1] if parts else "Vault"
-        return ps.Target(info["docid"], name, is_dir, remote), info.get("rev", ""), True
+        def on_target(result):
+            if self.path_var.get().strip() == path:
+                self._resolved_path = path
+                self._on_target(result)
 
-    def _on_target(self, result) -> None:
-        if isinstance(result, tuple):
-            target, rev, is_vault = result
-        else:
-            target, rev, is_vault = result, "", False
-        self.target = target
-        self.target_rev = rev
-        self.vault_target = is_vault
-        self.crypto_out_var.set("")
-        try:
-            self.crypto_out_frame.pack_forget()
-        except Exception:
-            pass
-        if is_vault:
-            try:
-                self.real_radio.state(["disabled"])
-            except Exception:
-                pass
+        def on_error(exc):
+            if self.path_var.get().strip() == path:
+                self._resolved_path = ""
+                self._on_path_error(exc)
+
+        self._submit(resolve, on_target, on_error)
+
+    def _on_target(self, source: psc.ShareSource) -> None:
+        self.share_source = source
+        item = source.item
+        self.target = ps.Target(item.docid, item.name, item.is_dir, item.remote)
+        self.encrypted_target = source.encrypted
+        self.real_radio.state(["disabled"] if source.encrypted or not self.caps.inner_link else ["!disabled"])
+        if source.encrypted:
             self.mode_var.set("anonymous")
-        else:
-            try:
-                if self.caps.inner_link:
-                    self.real_radio.state(["!disabled"])
-                self.crypto_frame.grid_remove()
-            except Exception:
-                pass
-        kind = "文件夹" if target.is_dir else "文件"
-        label = f"{target.name}（{kind}）"
-        if is_vault:
-            label += " · 保险库加密分享"
+        kind = "文件夹" if item.is_dir else "文件"
+        label = f"{item.name}（{kind}）"
+        if source.encrypted:
+            label += " · 含加密文件" if item.is_dir else " · 已加密"
         self.target_label.configure(text=label)
         self._apply_mode()
-        self._set_status("就绪")
+        self._set_status("就绪" if source.unlocked else "请先在加密设置中导入此文件的解密密钥")
 
     def _on_path_error(self, exc) -> None:
         self.target = None
-        self.vault_target = False
-        self.target_rev = ""
+        self.encrypted_target = False
+        self.share_source = None
         try:
             self.crypto_frame.grid_remove()
         except Exception:
@@ -727,34 +712,49 @@ class ShareDialog:
             self._set_status("请先选择文件或文件夹")
             self.path_entry.focus_set()
             return
-        if self.vault_target:
-            if self.mode_var.get() != "anonymous":
-                self._set_status("保险库内文件只支持匿名加密分享")
+        if self._resolved_path != path or self.target is None:
+            self._resolve_path_async()
+            return
+        if self.encrypted_target:
+            if not self.caps.out_link:
+                self._set_status("当前账号没有匿名分享权限")
+                return
+            if not self.share_source.unlocked:
+                self._set_status("请先在加密设置中导入解密密钥，再按 Enter 重新检查路径")
                 return
             if not (self.preview_var.get() or self.download_var.get()):
                 self._set_status("至少选择预览或下载权限")
                 return
-            crypto_pw = self.crypto_var.get().strip()
-            if len(crypto_pw) < 8:
-                self._set_status("加密分享密码至少 8 个字符")
+            folder_password = self.crypto_var.get().strip() if self.target.is_dir else ""
+            if self.target.is_dir and not 8 <= len(folder_password) <= 1024:
+                self._set_status("加密分享密码须为 8–1024 个字符")
                 self.crypto_entry.focus_set()
                 return
             expiry = self._expiry_args()
             if expiry is None:
                 return
-            self._busy = True
-            self._enable_controls(False)
-            self.progress.start(12)
-            self._set_status("正在准备加密分享…")
-            self._vault_share_password = crypto_pw
             preview = self.preview_var.get()
             download = self.download_var.get()
             upload = self.upload_var.get()
             link_password = self.password_var.get().strip()
+            if self.anon_policy.must_set_password and not link_password:
+                self._set_status("该策略要求设置链接访问密码")
+                self.password_entry.focus_set()
+                return
+            if link_password and link_password == folder_password:
+                self._set_status("请为链接访问和加密分享设置不同的密码")
+                self.crypto_entry.focus_set()
+                return
+            self._busy = True
+            self._enable_controls(False)
+            self.progress.start(12)
+            self._set_status("正在准备加密分享…")
+            source = self.share_source.item
+            target = self.target
             self._submit(
-                lambda: self._create_vault_share_work(
-                    crypto_pw, expiry, preview, download, upload, link_password),
-                self._on_created, self._on_error)
+                lambda: self._create_encrypted_share(path, source, target, folder_password, expiry,
+                                                     preview, download, upload, link_password),
+                lambda result: self._on_created(result[0], link_password, result[1]), self._on_error)
             return
         mode = self.mode_var.get()
         if mode == "anonymous":
@@ -779,16 +779,21 @@ class ShareDialog:
         self._set_status("正在创建…")
 
         if mode == "anonymous":
+            preview = self.preview_var.get()
+            download = self.download_var.get()
+            upload = self.upload_var.get()
+            link_password = self.password_var.get().strip()
             work = lambda: ps.create_anonymous(  # noqa: E731
                 path,
-                preview=self.preview_var.get(),
-                download=self.download_var.get(),
-                upload=self.upload_var.get(),
-                password=self.password_var.get().strip(),
+                preview=preview,
+                download=download,
+                upload=upload,
+                password=link_password,
                 api=self.api,
                 **expiry,
             )
         else:
+            link_password = ""
             tier = PERM_TIERS[self.perm_var.get()]
             work = lambda: ps.create_realname(  # noqa: E731
                 path,
@@ -797,52 +802,52 @@ class ShareDialog:
                 **tier,
                 **expiry,
             )
-        self._submit(work, self._on_created, self._on_error)
+        item = self.share_source.item
 
-    def _create_vault_share_work(self, crypto_pw: str, expiry: dict,
-                                 preview: bool, download: bool, upload: bool,
-                                 link_password: str):
-        api = self.api
-        target = self.target
-        if target is None:
-            raise ps.ShareError("目标未解析，请重新选择路径")
-        vault = psc.load_unlocked_vault(api)
-        if target.is_dir:
-            psc.prepare_folder_share(api, vault, target.docid, target.name, crypto_pw)
-        else:
-            if not self.target_rev:
-                raise ps.ShareError("缺少文件版本信息，请重新选择路径")
-            psc.prepare_file_share(api, vault, target.docid, self.target_rev,
-                                   target.name, crypto_pw)
-        return ps.create_anonymous(
+        def create_plain_share():
+            require_current(self.api, item)
+            return work()
+
+        self._submit(create_plain_share, lambda link: self._on_created(link, link_password), self._on_error)
+
+    def _create_encrypted_share(self, path, source, target, folder_password, expiry,
+                                preview, download, upload, link_password):
+        crypto_password = psc.prepare_encrypted_share(self.api, path, source, folder_password)
+        if link_password and link_password == crypto_password:
+            raise ps.ShareError("请为链接访问和加密分享设置不同的密码")
+        link = ps.create_anonymous(
             target=target,
             preview=preview,
             download=download,
             upload=upload,
             password=link_password,
-            title="加密分享",
-            api=api,
+            api=self.api,
             **expiry,
         )
+        return link, crypto_password
 
     def _clipboard_text(self) -> str:
         url = self.url_var.get().strip()
-        pw = self.crypto_out_var.get().strip()
-        if url and pw:
-            return f"{url}\n加密分享密码：{pw}"
-        return url
+        if not url:
+            return ""
+        lines = [url]
+        if self._copied_link_password:
+            lines.append(f"链接访问密码：{self._copied_link_password}")
+        if self.crypto_out_var.get():
+            lines.append(f"加密分享密码：{self.crypto_out_var.get()}")
+        return "\n".join(lines)
 
-    def _on_created(self, link: ps.ShareLink) -> None:
+    def _on_created(self, link: ps.ShareLink, link_password: str = "", crypto_password: str = "") -> None:
         self._busy = False
         self.progress.stop()
         self._enable_controls(True)
         self._pending_link = link
-        if self.vault_target and self._vault_share_password:
-            self.crypto_out_var.set(self._vault_share_password)
-            try:
-                self.crypto_out_frame.pack(fill="x", pady=(6, 0))
-            except Exception:
-                pass
+        self._copied_link_password = link_password
+        self.crypto_out_var.set(crypto_password)
+        if crypto_password:
+            self.crypto_out_frame.pack(fill="x", pady=(6, 0))
+        else:
+            self.crypto_out_frame.pack_forget()
         if link.target:
             self.target = link.target
             kind = "文件夹" if link.target.is_dir else "文件"
@@ -859,28 +864,7 @@ class ShareDialog:
         if link.active:
             self.copy_btn.configure(state="normal")
             self.retry_btn.configure(state="disabled")
-            payload = self._clipboard_text()
-            try:
-                copied = copy_to_clipboard(payload)
-            except Exception:
-                logging.exception("clipboard copy failed")
-                copied = False
-            if not copied:
-                try:
-                    self.root.clipboard_clear()
-                    self.root.clipboard_append(payload)
-                    self.root.update()
-                    copied = True
-                except Exception:
-                    copied = False
-            if self.vault_target and self._vault_share_password:
-                self._set_status(
-                    ("链接和加密分享密码已复制到剪贴板" if copied else "链接已生成，请手动复制链接和密码")
-                    + "；加密分享密码只显示这一次，请单独发给对方"
-                )
-            else:
-                suffix = "；指定用户需登录 AnyShare 后访问" if link.kind == "realname" else ""
-                self._set_status(("链接已复制到剪贴板" if copied else "链接已生成，请手动复制") + suffix)
+            self._copy_url()
         else:
             self.copy_btn.configure(state="disabled")
             self.retry_btn.configure(state="normal")
@@ -890,20 +874,18 @@ class ShareDialog:
         if not self._pending_link or not self._pending_link.link_id or not self.api:
             return
         self._set_status("正在重新检测…")
-        self._submit(lambda: ps.wait_link_active(self.api, self._pending_link, timeout=30),
-                     self._on_retry, self._on_error)
-
-    def _on_retry(self, active: bool) -> None:
         link = self._pending_link
-        if active and link:
+        self._submit(lambda: ps.wait_link_active(self.api, link, timeout=30),
+                     lambda active: self._on_retry(link, active), self._on_error)
+
+    def _on_retry(self, link: ps.ShareLink, active: bool) -> None:
+        if self._pending_link is not link:
+            return
+        if active:
             link.active = True
             self.copy_btn.configure(state="normal")
             self.retry_btn.configure(state="disabled")
-            try:
-                copy_to_clipboard(link.url or "")
-            except Exception:
-                logging.exception("clipboard copy failed")
-            self._set_status("链接已生效并复制到剪贴板")
+            self._copy_url()
         else:
             self._set_status("仍未生效，请稍后再试或到网页版查看")
 
@@ -913,7 +895,7 @@ class ShareDialog:
         self._enable_controls(True)
         if isinstance(exc, AuthRequiredError):
             message = "登录已失效，请重新登录"
-        elif isinstance(exc, ps.ShareError):
+        elif isinstance(exc, (ps.ShareError, pc.CryptError)):
             message = str(exc)
         elif isinstance(exc, FileNotFoundError):
             message = "路径不存在或无权限"
@@ -932,7 +914,7 @@ class ShareDialog:
         if not text:
             return
         try:
-            copied = copy_to_clipboard(text)
+            copied = copy_to_clipboard(text, self.root.winfo_id())
         except Exception:
             logging.exception("clipboard copy failed")
             copied = False
@@ -944,7 +926,12 @@ class ShareDialog:
                 copied = True
             except Exception:
                 copied = False
-        self._set_status("已复制到剪贴板" if copied else "复制失败，请手动选择复制")
+        if copied:
+            includes_password = self._copied_link_password or self.crypto_out_var.get()
+            label = "链接和密码" if includes_password else "链接"
+            self._set_status(f"{label}已复制到剪贴板")
+        else:
+            self._set_status("复制失败，请手动选择复制")
 
     def _set_status(self, text: str) -> None:
         self.status_var.set(text)

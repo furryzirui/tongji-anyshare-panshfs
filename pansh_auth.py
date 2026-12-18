@@ -28,6 +28,7 @@ PROFILE = "tongji"
 HOST = "yunpan.tongji.edu.cn"
 AUTH_FILE = get_auth_file(PROFILE, auth_dir=AUTH_DIR)
 PROFILE_FILE = AUTH_DIR / "profiles" / PROFILE / "profile.yaml"
+LOGGED_OUT_FILE = AUTH_DIR / "logged-out"
 
 
 class AuthRequiredError(RuntimeError):
@@ -59,6 +60,8 @@ def _ensure_profile() -> ProfileConfig:
 
 
 def load() -> AuthRecord | None:
+    if LOGGED_OUT_FILE.exists():
+        return None
     try:
         record = _store().load()
     except Exception:
@@ -98,6 +101,7 @@ def login(username: str, password: str, *, remember: bool = True) -> AuthRecord:
         cached_token=CachedToken(token=token, expires=time.time() + 3600),
     )
     _store().save(record)
+    LOGGED_OUT_FILE.unlink(missing_ok=True)
     return record
 
 
@@ -127,12 +131,10 @@ def token() -> str:
 
 
 def logout() -> None:
-    try:
-        AUTH_FILE.unlink()
-    except FileNotFoundError:
-        pass
-    except OSError:
-        pass
+    AUTH_DIR.mkdir(parents=True, exist_ok=True)
+    LOGGED_OUT_FILE.touch()
+    _clear_readonly(AUTH_FILE)
+    AUTH_FILE.unlink(missing_ok=True)
 
 
 def import_legacy() -> bool:

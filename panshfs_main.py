@@ -1,6 +1,8 @@
 """Single entrypoint for PanshFS (frozen exe and development runs)."""
 import argparse
 import multiprocessing
+import os
+import re
 
 
 def main(argv=None) -> int:
@@ -11,12 +13,20 @@ def main(argv=None) -> int:
                         help="open the share dialog (optional path)")
     parser.add_argument("--link-dl", nargs="?", const="", default=None,
                         help="open the share-link downloader (optional URL)")
-    parser.add_argument("--vault", action="store_true", help="open the vault manager dialog")
+    parser.add_argument("--keys", action="store_true", help="open encryption settings")
+    parser.add_argument("--encrypt", metavar="PATH", help="encrypt a mounted file with a selected key")
+    parser.add_argument("--decrypt", metavar="PATH", help="replace a mounted ciphertext with plaintext")
+    parser.add_argument("--mount", metavar="DRIVE", help="override the mounted drive letter")
     parser.add_argument("--login", action="store_true", help="open the login dialog")
     parser.add_argument("--stop", action="store_true", help="ask the filesystem to stop")
     parser.add_argument("--shutdown", action="store_true", help="alias for --stop")
     parser.add_argument("--source", default="", help="share dialog source")
     args, _unknown = parser.parse_known_args(argv)
+
+    if args.mount:
+        if not re.fullmatch(r"[A-Za-z]:", args.mount):
+            parser.error("--mount must be a drive letter, such as P:")
+        os.environ["PANSHFS_MOUNT"] = args.mount.upper()
 
     if args.fs:
         from panshfs import main as run
@@ -32,9 +42,14 @@ def main(argv=None) -> int:
         run([args.link_dl] if args.link_dl else [])
         return 0
 
-    if args.vault:
-        from vault_dialog import main as run
-        run([])
+    if args.keys:
+        from keys_dialog import main as run
+        run()
+        return 0
+
+    if args.encrypt or args.decrypt:
+        from file_crypto_dialog import main as run
+        run(args.encrypt or args.decrypt, decrypt=args.decrypt is not None)
         return 0
 
     if args.login:

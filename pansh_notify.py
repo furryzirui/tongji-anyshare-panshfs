@@ -8,9 +8,23 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import uuid
 from ctypes import wintypes
 
 LOG = logging.getLogger("notify")
+
+
+def notify_upload_failure(name: str, path: str) -> None:
+    from pansh_paths import DATA_DIR
+    # Cleanup has no Win32 status return. Let the tray show the saved local path.
+    try:
+        file = DATA_DIR / f"failed-upload-{uuid.uuid4().hex}.txt"
+        staging = file.with_suffix(".part")
+        staging.write_text(f"{name}\n{path}", encoding="utf-8")
+        staging.replace(file)
+        LOG.error("upload failed for %s, local temporary file %s", name, path)
+    except OSError:
+        LOG.exception("could not report failed upload")
 
 NIM_ADD = 0
 NIM_MODIFY = 1

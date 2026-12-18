@@ -24,6 +24,7 @@ import pansh_paths
 import pansh_link as pl
 import pansh_notify
 import pansh_share_crypt as psc
+from pansh_manifests import is_manifest
 
 CHECKED = "☑"
 UNCHECKED = "☐"
@@ -417,36 +418,34 @@ class LinkDownloadDialog:
                         items = pl.list_tree(session, roots,
                                              on_progress=lambda p: self._put("status", f"正在读取目录：{p}"))
                 else:
-                    manifest_item = None
+                    manifest_items = []
                     if root.is_dir:
                         try:
                             children = pl.list_dir(session, root.docid)
                         except Exception:
                             children = []
-                        for ch in children:
-                            if not ch.is_dir and ch.display_name == pc.SHARE_MANIFEST:
-                                manifest_item = ch
-                                break
-                    if manifest_item is not None:
+                        manifest_items = [item for item in children if not item.is_dir and is_manifest(item.display_name)]
+                    if manifest_items:
                         encrypted_kind = "folder"
                         if not crypto_pw:
                             self._put("parse_error", (gen, "这是加密分享，请输入加密分享密码后再次点击“解析”", False, True))
                             return
                         with tempfile.TemporaryDirectory() as td:
-                            mp = pl.download_file(session, manifest_item, Path(td) / pc.SHARE_MANIFEST)
-                            blob = mp.read_bytes()
-                        try:
-                            manifest = pc.decrypt_manifest(blob, crypto_pw)
-                        except pc.WrongPassword:
+                            for manifest_item in manifest_items:
+                                mp = pl.download_file(session, manifest_item, Path(td) / manifest_item.display_name)
+                                try:
+                                    manifest = pc.decrypt_manifest(mp.read_bytes(), crypto_pw)
+                                except pc.WrongPassword:
+                                    continue
+                                break
+                        if manifest is None:
                             self._put("parse_error", (gen, "加密分享密码不正确", False, True))
                             return
-                        except Exception as exc:  # noqa: BLE001
-                            raise pl.LinkError(str(exc))
                         raw_items = pl.list_tree(session, roots,
                                                  on_progress=lambda p: self._put("status", f"正在读取目录：{p}"))
                         root_prefix = root.display_name
                         for it in raw_items:
-                            if it.display_name == pc.SHARE_MANIFEST:
+                            if is_manifest(it.display_name):
                                 continue
                             rel = it.rel_path
                             if rel.startswith(root_prefix + "/"):
@@ -455,6 +454,9 @@ class LinkDownloadDialog:
                                 cipher_rel = rel
                             entry = psc.find_entry(manifest, cipher_rel)
                             if entry is None:
+                                if not it.is_dir:
+                                    items.append(it)
+                                    cipher_map[it.rel_path] = it
                                 continue
                             plain_rel = (manifest.get("root_name") or root_prefix) + "/" + entry["path"]
                             disp = pl.LinkItem(
@@ -715,8 +717,9 @@ class LinkDownloadDialog:
                 else:
                     entry = self._manifest_entries.get(rel)
                     if entry is None:
-                        raise pl.LinkError("加密清单中缺少该文件")
-                    pc.decrypt_file_with_params(temp_cipher, final, **psc.entry_params(entry))
+                        temp_cipher.replace(final)
+                    else:
+                        pc.decrypt_file_with_params(temp_cipher, final, **psc.entry_params(entry))
                 saved.append(final)
             except pl.LinkCancelled:
                 break

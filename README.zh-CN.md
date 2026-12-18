@@ -49,136 +49,49 @@ WinFsp 内核驱动  ->  PanshFS（Python，用户态）
 同济 AnyShare（yunpan.tongji.edu.cn）
 ```
 
-## 功能
+## 本地测试版
 
-- `P:` 读写盘符；按需下载；大文件用 HTTP Range。
-- 5 GiB 以下单请求上传；以上 200 MiB 分片。
-- 托盘：挂载/卸载、打开盘符/网页版、分享、清空缓存。
-- 分享窗：
-  - 共享给任意用户（匿名、外部）：密码、预览/下载/上传权限。
-  - 共享给指定用户（实名、校内）：用户搜索和部门树，统一权限档。
-  - 有效期：1 / 7 / 30 天、永久或自定义日期。
-- `P:\` 文件和文件夹的资源管理器右键菜单（经典“显示更多选项”）。
-- 返回链接前会先校验；`202` 表示审批已提交。
-- `P:` 总容量/剩余按 AnyShare 配额接口显示（例如 100 GiB）。
-- 托盘分享链接下载器：粘贴 AnyShare 链接，列出文件/文件夹、HTTP Range 断点续传、支持带访问密码的链接、自动解密加密分享。
-- 保险库（`P:\Vault\`）：客户端透明加密（AES-256-GCM 分块、AES-256-SIV 文件名、Argon2id、DPAPI 自动解锁）；服务端只存密文。
-- 加密分享：用独立的加密分享密码（与 AnyShare 链接访问密码分开）分享保险库里的文件/文件夹，接收端用 PanshFS 下载器解密。
+- 托盘菜单顶部显示 AnyShare 个人空间的已用容量和总容量。挂载、卸载共用一个入口，登录、退出登录也共用一个入口。
+- 在托盘的 **加密设置** 中添加、导入或删除本机密钥，并选择上传密钥。随后打开托盘里的 **加密上传**，新建和复制到盘符的文件会在上传前加密。PanshFS 密文会按原样上传。
+- 加密只处理文件内容。文件名和扩展名保持原样，资源管理器为云端存放的密文显示锁徽标。有匹配密钥时可以像普通文件一样打开。找不到匹配密钥时，盘符可读取原始密文。
+- 在 Windows 11 一级右键菜单的 **PanshFS** 分组，可对单个文件使用 **加密 / 更换密钥**、**解密**、**加密设置** 或 **分享**。文件夹支持分享和加密设置。手动确认解密后，会把云端当前版本替换为明文。
+- 本机密钥用 Windows DPAPI 保存。删除密钥会停止自动解密相关文件，可用此前复制的密钥重新导入。旧 Vault 目录按普通目录显示，旧 Vault 管理和恢复密钥功能已移除。
 
-## 下载
+## 分享和转存
 
-从 [Releases](https://github.com/fibriformSyrup/tongji-anyshare-panshfs/releases/latest) 下载安装包：
+1. 右键选择 **PanshFS → 分享**。普通文件继续支持匿名和实名分享。包含加密文件的分享使用匿名链接，并附带独立加密分享密码。
+2. 链接生效后，应用会复制链接，以及存在的链接访问密码和加密分享密码。加密文件单独分享时，应用会生成独立密码，重复分享同一云端版本时可继续使用。加密文件夹分享使用单独的加密清单。
+3. 接收方在 AnyShare 网页打开链接并转存文件或整个文件夹。在 **加密设置 → 导入加密分享密码** 粘贴密码或完整分享信息，再从 PanshFS 盘符打开。此时云端转存的文件仍为密文。文件夹转存应包括随附的加密清单。
 
-- **`PanshFS-Setup-Online.exe`** — 安装时下载 WinFsp。
-- **`PanshFS-Setup-Offline.exe`** — 内置 WinFsp 2.2.26323（无需联网）。
+AnyShare 网页仍能看到文件名、大小、目录结构和时间戳。PanshFS 的本地缓存和临时文件可能包含解密后的内容。
 
-如果 GitHub 不可达（部分校园网），请用离线包；在线版会从 WinFsp 的 GitHub Release 下载。
+## 构建及部署
 
-支持：**Windows 10 22H2+ / Windows 11 x64**。不支持 ARM64 和 x86（winfspy 没有 ARM64 轮子）。安装器按当前用户安装，只有 WinFsp 需要一次 UAC。安装后用同济账号登录，`P:` 就会出现；托盘和资源管理器菜单也就绪。
-
-Windows 11 的分享菜单在 **“显示更多选项”** 下。
-
-## 从源码运行（开发者）
-
-### 要求
-
-- Windows 10/11 x64
-- [WinFsp](https://winfsp.dev/) 2.2+（驱动；GPLv3 + FLOSS exception）
-- Python 3.11
-
-### 安装
-
-```bash
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-```
-
-可选的资源管理器菜单：
+本地测试版面向 Windows 11 x64，使用 Python 3.11、WinFsp 2.2、Visual Studio C++ x64 生成工具和 Windows SDK。当前 fork 未发布 Release。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File install-share-menu.ps1
+py -3.11 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt 'pyinstaller>=6.3,<7'
+.venv\Scripts\python.exe -m unittest discover -s tests -p 'test*.py' -v
+.venv\Scripts\python.exe -m PyInstaller --noconfirm PanshFS.spec
+.\build-explorer.ps1 -SignForLocalTesting
+.\deploy-local.ps1
 ```
 
-用 `uninstall-share-menu.ps1` 移除。
+部署脚本会将测试版安装到 `%LOCALAPPDATA%\Programs\PanshFS Test`，在开始菜单添加 **PanshFS 测试版**，并启动托盘和 `P:` 盘。首次安装 Explorer 扩展需要管理员批准，以信任本地签名证书和注册锁徽标。安装后，如果原有资源管理器窗口还没有更新，重开该窗口。
 
-### 运行
-
-```bash
-.venv\Scripts\python panshfs_main.py --tray    # 托盘 + 自动挂载
-.venv\Scripts\python panshfs_main.py --fs      # 前台文件系统
-.venv\Scripts\python panshfs_main.py --share "P:\file.zip"
-.venv\Scripts\python panshfs_main.py --login
-```
-
-首次运行会打开 GUI 登录同济账号；不需要 Pansh CLI 登录。已有的 Pansh profile 会自动导入。
-
-## 分享
-
-- 在 `P:` 上右键文件/文件夹 → 显示更多选项 → **PanshFS 分享…**
-- 或托盘 → **分享…**
-- 或命令行：
-
-```bash
-python pansh_share.py "P:\file.zip" --days 7
-python pansh_share.py "P:\file.zip" --permanent --password 1234
-python pansh_share.py "P:\file.zip" --realname --to department:<id> --days 30
-python pansh_share.py --delete <link_id>
-```
-
-## 链接下载器
-
-托盘 → **解析分享链接…**（或 `PanshFS.exe --link-dl "<url>"`）：
-
-- 支持 `https://yunpan.tongji.edu.cn/link/<id>` 链接（文件或文件夹）。
-- 带访问密码的链接会提示输入 AnyShare 访问密码。
-- 流式写入 `.part`，用 HTTP Range 断点续传；支持超过 5 GiB 的文件（5 GiB 限制只在上传单请求路径）。
-- 加密分享会提示输入独立的 **加密分享密码**。
-
-## 加密保险库
-
-1. 托盘 → **保险库…** → 设置口令完成初始化。恢复密钥只显示一次，请离线保存。
-2. `P:\Vault\` 下的文件和文件夹在本机加密后再上传；服务端看到的是密文文件名（`*.pfs`）和密文内容。
-3. 本机通过 Windows DPAPI 自动解锁；**锁定** 会删除本机 DPAPI 缓存。忘记口令可用恢复密钥重置。
-4. 加密分享：在 `P:\Vault\` 内右键文件/文件夹 → **PanshFS 分享…** → 设置独立的 **加密分享密码**（至少 8 位）。链接标题使用通用名（`加密分享`）。接收端用 PanshFS 链接下载器打开链接并输入加密分享密码即可解密。
-   - 文件夹分享会在该目录写入加密清单 `.panshfs-share.json`。
-   - 单文件分享会在文件头写入分享槽并重新上传该文件（大文件会提示；建议大文件用文件夹分享）。
-
-安全说明：
-
-- 加密分享密码 **不能** 用 AnyShare 链接访问密码：AnyShare 服务端知道链接密码，那样服务端就能解密。分享窗里两个密码是分开的字段。
-- 服务端仍能看到元数据（密文大小、文件数量、时间戳、目录结构）。口令和恢复密钥都丢失则数据无法恢复。DPAPI 只防离线拷盘/其他 Windows 用户，不防同一用户会话里的恶意程序。
-- 本机缓存/临时目录（`%LOCALAPPDATA%\PanshFS\data`）在文件打开期间仍会存放明文。
-
-## 故障排查
-
-- **找不到 WinFsp**：安装 WinFsp 2.2+，必要时重启。
-- **401 / 登录错误**：托盘 → **登录…**，或运行 `python panshfs_main.py --login`。
-- **右键菜单不见了**：Windows 11 在 **“显示更多选项”** 下；重新运行安装器即可。菜单只对 `P:` 生效。
-- **分享返回 “not active”**：校园限流或审批；等一分钟或看网页版。`202` 表示审批已提交。
-- **大文件写入慢**：上传 API 会替换整个文件；第一次写入会先下载。
+仅运行源码可使用 `.venv\Scripts\python.exe panshfs_main.py --tray`。Windows 11 一级菜单使用本地部署的应用和扩展。用 `.\install-explorer.ps1 -Uninstall` 可以移除扩展注册。
 
 ## 开发
 
-```
-pansh_paths.py      数据/日志路径、挂载点、停止事件
-pansh_auth.py       进程内同济登录/续期（应用自有凭据）
-pansh_api.py        Pansh API 客户端 + 认证续期
-pansh_share.py      分享链接 API 层 + CLI
-pansh_link.py       分享链接解析 + Range 下载器
-pansh_crypt.py      保险库加密格式（AES-GCM/AES-SIV/Argon2id/DPAPI）
-pansh_vault.py      保险库生命周期（初始化/解锁/改口令）
-pansh_share_crypt.py 加密分享清单 + 分享槽
-panshfs.py          WinFsp 文件系统（P:，含保险库路径映射）
-panshfs_tray.py     系统托盘
-login_dialog.py     首次运行 GUI 登录
-share_dialog.py     独立分享窗
-link_download_dialog.py  分享链接下载器窗口
-vault_dialog.py     保险库管理窗口
-panshfs_main.py     单入口（--fs/--tray/--share/--link-dl/--vault/--login/--stop）
-PanshFS.spec        PyInstaller onedir 配置
-installer.iss       Inno Setup 安装器（在线/离线）
-build.ps1           构建冻结版和两个安装包
-```
+| 文件 | 用途 |
+| --- | --- |
+| `panshfs.py` | WinFsp 文件系统及上传策略 |
+| `pansh_keys.py`、`keys_dialog.py` | 本地密钥库和加密设置 |
+| `pansh_crypt.py`、`pansh_content.py` | 分块加密格式、密文识别和密钥匹配 |
+| `pansh_share_crypt.py`、`pansh_manifests.py` | 加密分享和转存后的密钥读取 |
+| `pansh_file_operations.py`、`file_crypto_dialog.py` | 加密、更换密钥和手动解密 |
+| `panshfs_tray.py`、`shell/` | 托盘和 Windows 11 一级菜单、锁徽标 |
 
 ## 品牌
 

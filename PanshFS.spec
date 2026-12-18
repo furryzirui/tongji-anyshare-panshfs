@@ -2,7 +2,7 @@
 from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 pansh_datas, pansh_bins, pansh_hidden = collect_all("pansh")
-wf_datas, wf_bins, wf_hidden = collect_all("winfspy")
+wf_datas, wf_bins, wf_hidden = collect_all("winfspy", filter_submodules=lambda name: not name.startswith("winfspy.tests"))
 
 datas = [("panshfs.ico", ".")] + pansh_datas + wf_datas + collect_data_files("certifi")
 binaries = pansh_bins + wf_bins

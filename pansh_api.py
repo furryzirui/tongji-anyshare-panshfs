@@ -66,8 +66,12 @@ class PanshAPI:
         self.log = logger or (lambda *args, **kwargs: None)
         self._http = httpx.Client(timeout=60)
         self._lock = threading.RLock()
-        self._token = pansh_auth.token()
-        self._home = self._fetch_home()
+        try:
+            self._token = pansh_auth.token()
+            self._home = self._fetch_home()
+        except Exception:
+            self._http.close()
+            raise
 
     @property
     def home(self) -> str:
@@ -76,6 +80,9 @@ class PanshAPI:
     @property
     def token(self) -> str:
         return self._token
+
+    def close(self) -> None:
+        self._http.close()
 
     # ---------- auth ----------
 

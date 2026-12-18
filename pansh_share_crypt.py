@@ -1,190 +1,156 @@
-"""Helpers for encrypted sharing of PanshFS vault items.
-
-Sender side:
-  - folder: build an encrypted manifest (.panshfs-share.json) inside the folder
-  - file:   add a share slot to the ciphertext header and re-upload the file
-Receiver side:
-  - detect and unlock either form with the independent share password
-"""
+"""Create encrypted shares whose files can be copied by AnyShare unchanged."""
 from __future__ import annotations
 
 import base64
-import json
-import os
+import secrets
 import tempfile
-import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 
 import pansh_crypt as pc
-import pansh_vault as pv
+import pansh_paths as paths
 from pansh_api import PanshAPI
+from pansh_content import file_share_password, read_remote_range, saved_share_passwords
+from pansh_file_operations import CloudItem, download_file, inspect_file, require_current, resolve_item
+from pansh_keys import KeyStore
+from pansh_manifests import FolderShares, MANIFEST_PREFIX, MAX_MANIFEST_BYTES, is_manifest, manifest_entry
 
 
-def _b64(data: bytes) -> str:
-    return base64.b64encode(data).decode("ascii")
+@dataclass(frozen=True)
+class ShareSource:
+    item: CloudItem
+    encrypted: bool
+    unlocked: bool
 
 
-def _unb64(text: str) -> bytes:
-    return base64.b64decode(text.encode("ascii"))
+def _walk(api: PanshAPI, folder: CloudItem, shares: FolderShares):
+    """Yield files and their cloud-relative paths without changing names."""
+    pending = [(folder, "")]
+    visited = set()
+    while pending:
+        directory, prefix = pending.pop()
+        if directory.docid in visited:
+            continue
+        visited.add(directory.docid)
+        listing = api.list_dir(directory.docid)
+        shares.remember(directory.remote, listing)
+        for entry in listing.get("dirs", []):
+            name = entry["name"]
+            item = CloudItem.from_metadata(f"{directory.remote}/{name}", name, entry)
+            pending.append((item, prefix + name + "/"))
+        for entry in listing.get("files", []):
+            name = entry["name"]
+            if not is_manifest(name):
+                item = CloudItem.from_metadata(f"{directory.remote}/{name}", name, entry)
+                yield item, prefix + name
 
 
-def split_vault_path(api: PanshAPI, path: str) -> list[str] | None:
-    """Return plaintext components starting with the Vault dir name, or None."""
-    home = api.home
-    raw = (path or "").strip().strip('"')
-    if len(raw) >= 2 and raw[1] == ":":
-        rest = raw[2:].replace("\\", "/").strip("/")
-    else:
-        raw = raw.replace("\\", "/").strip("/")
-        if raw == home:
-            rest = ""
-        elif raw.startswith(home + "/"):
-            rest = raw[len(home) + 1:]
-        else:
-            rest = raw
-    parts = [p for p in rest.split("/") if p]
-    if parts and parts[0].lower() == pv.VAULT_DIR_NAME.lower():
-        return parts
-    return None
+def share_source(api: PanshAPI, path: str) -> ShareSource:
+    source = resolve_item(api, path)
+    store = KeyStore()
+    try:
+        with httpx.Client(follow_redirects=True) as client:
+            shares = FolderShares(api, client)
+            state = store.snapshot()
+            files = _walk(api, source, shares) if source.is_dir else ((source, source.name),)
+            # Folder links can contain a mixture of encrypted and plaintext files.
+            found = False
+            for item, _ in files:
+                protection = inspect_file(api, client, item, state, shares)
+                if protection.ciphertext:
+                    found = True
+                    if protection.match is None:
+                        return ShareSource(source, True, False)
+            return ShareSource(source, found, True)
+    finally:
+        store.close()
 
 
-def is_vault_path(api: PanshAPI, path: str) -> bool:
-    return split_vault_path(api, path) is not None
-
-
-def resolve_vault_target(api: PanshAPI, path: str) -> tuple[dict, list[str], str]:
-    """Resolve a plaintext vault path to (server info, plaintext parts, server remote path)."""
-    parts = split_vault_path(api, path)
-    if parts is None:
-        raise pc.CryptError("不是保险库路径")
-    remote = f"{api.home}/{pv.VAULT_DIR_NAME}"
-    if len(parts) > 1:
-        vault = load_unlocked_vault(api)
-        remote += "/" + "/".join(vault.encrypt_name(p) for p in parts[1:])
-    info = api.resolve(remote)
-    return info, parts, remote
-
-
-def load_unlocked_vault(api: PanshAPI, data_dir: Path | str | None = None) -> pc.Vault:
-    config = pv.load_config(api)
-    if config is None:
-        raise pc.CryptError("保险库尚未初始化")
-    vault = pv.try_cached_unlock(config, data_dir)
-    if vault is None:
-        raise pc.CryptError("保险库已锁定，请先在托盘的“保险库…”中解锁")
-    return vault
-
-
-# ---------- sender side ----------
-
-def _fetch_header(api: PanshAPI, vault: pc.Vault, docid: str) -> pc.FileHeader:
-    url = api.download_url(docid)
-    resp = httpx.get(url, headers={"Range": f"bytes=0-{pc.HEADER_SIZE - 1}"},
-                     verify=False, timeout=60, follow_redirects=True)
-    if resp.status_code == 206:
-        data = resp.content
-    elif resp.status_code == 200:
-        data = resp.content[:pc.HEADER_SIZE]
-    else:
-        resp.raise_for_status()
-        data = b""
-    return vault.parse_header(data)
-
-
-def build_folder_manifest(api: PanshAPI, vault: pc.Vault, folder_docid: str,
-                          folder_plain_name: str) -> dict:
-    entries: list[dict] = []
-    dirs: list[str] = []
-
-    def walk(docid: str, cipher_prefix: str, plain_prefix: str) -> None:
-        data = api.list_dir(docid)
-        for d in data.get("dirs", []):
-            sname = d.get("name", "")
-            pname = vault.decrypt_name(sname)
-            rel_c = f"{cipher_prefix}/{sname}" if cipher_prefix else sname
-            rel_p = f"{plain_prefix}/{pname}" if plain_prefix else pname
-            dirs.append(rel_p)
-            walk(d["docid"], rel_c, rel_p)
-        for f in data.get("files", []):
-            sname = f.get("name", "")
-            if sname in (pc.SHARE_MANIFEST, pc.VAULT_FILE):
-                continue
-            pname = vault.decrypt_name(sname)
-            header = _fetch_header(api, vault, f["docid"])
-            rel_c = f"{cipher_prefix}/{sname}" if cipher_prefix else sname
-            rel_p = f"{plain_prefix}/{pname}" if plain_prefix else pname
-            entries.append({
-                "cipher_path": rel_c,
-                "path": rel_p,
-                "size": header.plaintext_size,
-                "chunk_size": header.chunk_size,
-                "total_chunks": header.total_chunks,
-                "content_key": _b64(header.content_key),
-                "file_id": _b64(header.file_id),
-                "header_nonce": _b64(header.header_nonce),
-            })
-
-    walk(folder_docid, "", "")
-    return {
-        "version": 1,
-        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "root_name": folder_plain_name,
-        "dirs": dirs,
-        "entries": entries,
-    }
-
-
-def upload_manifest(api: PanshAPI, folder_docid: str, blob: bytes) -> str:
-    existing = None
-    for f in api.list_dir(folder_docid).get("files", []):
-        if f.get("name") == pc.SHARE_MANIFEST:
-            existing = f
+def _password_in_slot(prefix: bytes, passwords) -> str:
+    if not inspect_file_header(prefix):
+        return ""
+    for password in passwords:
+        try:
+            pc.parse_share_slot(prefix, password)
+        except pc.WrongPassword:
+            continue
+        except pc.CryptError:
             break
-    with tempfile.TemporaryDirectory() as td:
-        path = Path(td) / pc.SHARE_MANIFEST
-        path.write_bytes(blob)
-        if existing and existing.get("docid"):
-            api.upload(str(path), None, None,
-                       existing_docid=existing["docid"], rev=existing.get("rev"))
-        else:
-            api.upload(str(path), folder_docid, pc.SHARE_MANIFEST)
-    return existing.get("docid", "") if existing else ""
+        return password
+    return ""
 
 
-def prepare_folder_share(api: PanshAPI, vault: pc.Vault, folder_docid: str,
-                         folder_plain_name: str, share_password: str) -> dict:
-    if len(share_password) < 8:
-        raise pc.CryptError("加密分享密码至少 8 个字符")
-    manifest = build_folder_manifest(api, vault, folder_docid, folder_plain_name)
-    blob = pc.encrypt_manifest(manifest, share_password)
-    upload_manifest(api, folder_docid, blob)
-    return manifest
+def _share_file(api: PanshAPI, client: httpx.Client, item: CloudItem, state, shares: FolderShares) -> str:
+    with paths.cloud_write_lock(item.docid):
+        require_current(api, item)
+        protection = inspect_file(api, client, item, state, shares)
+        match = protection.match
+        if match is None:
+            raise pc.CryptError("缺少此文件的解密密钥，或者文件已修改")
+        header = match.header
+        password = file_share_password(match.master_key or header.content_key, item.docid)
+        if header.has_share:
+            url = api.download_url(item.docid)
+            prefix = read_remote_range(client, url, 0, pc.HEADER_SIZE, timeout=10)
+            existing = _password_in_slot(prefix, (password, *saved_share_passwords(state)))
+            if existing:
+                return existing
+            if inspect_file_header(prefix):
+                raise pc.CryptError("此文件已有分享密码。请先导入原加密分享密码，再创建链接。")
+        paths.ensure_dirs()
+        with tempfile.TemporaryDirectory(prefix="share-", dir=paths.TMP_DIR) as temp:
+            src, dst = Path(temp) / "stored", Path(temp) / "shared"
+            download_file(api, client, item, src)
+            pc.patch_share_slot_using_header(src, dst, header, password, item.name)
+            require_current(api, item)
+            api.upload(str(dst), None, None, existing_docid=item.docid, rev=item.rev)
+        return password
 
 
-def _download_ciphertext(api: PanshAPI, docid: str, dest: Path) -> None:
-    url = api.download_url(docid)
-    with httpx.stream("GET", url, verify=False, timeout=httpx.Timeout(120.0, connect=15.0),
-                      follow_redirects=True) as resp:
-        resp.raise_for_status()
-        with open(dest, "wb") as fh:
-            for chunk in resp.iter_bytes(1 << 20):
-                fh.write(chunk)
+def _share_folder(api: PanshAPI, client: httpx.Client, item: CloudItem, state,
+                  shares: FolderShares, password: str) -> str:
+    if not 8 <= len(password) <= 1024:
+        raise pc.CryptError("加密分享密码须为 8–1024 个字符")
+    require_current(api, item)
+    entries = []
+    for child, relative in _walk(api, item, shares):
+        protection = inspect_file(api, client, child, state, shares)
+        if protection.ciphertext:
+            if protection.match is None:
+                raise pc.CryptError(f"缺少「{child.name}」的解密密钥")
+            entries.append(manifest_entry(relative, relative, protection.match.header))
+    if not entries:
+        raise pc.CryptError("文件夹内容已变化，请重新选择")
+    manifest = pc.encrypt_manifest({"version": 1, "root_name": item.name, "entries": entries}, password)
+    if len(manifest) > MAX_MANIFEST_BYTES:
+        raise pc.CryptError("文件夹包含的加密文件过多，请分别分享子文件夹")
+    name = f"{MANIFEST_PREFIX}{secrets.token_hex(16)}.json"
+    paths.ensure_dirs()
+    with tempfile.TemporaryDirectory(prefix="share-", dir=paths.TMP_DIR) as temp:
+        output = Path(temp) / name
+        output.write_bytes(manifest)
+        api.upload(str(output), item.docid, name)
+    return password
 
 
-def prepare_file_share(api: PanshAPI, vault: pc.Vault, docid: str, rev: str,
-                       plaintext_name: str, share_password: str) -> tuple[str, str]:
-    """Add a share slot to the file header and re-upload it. Returns (docid, rev)."""
-    if len(share_password) < 8:
-        raise pc.CryptError("加密分享密码至少 8 个字符")
-    with tempfile.TemporaryDirectory() as td:
-        src = Path(td) / "cipher.bin"
-        dst = Path(td) / "cipher_shared.bin"
-        _download_ciphertext(api, docid, src)
-        pc.patch_share_slot(src, dst, vault.mk, share_password, plaintext_name)
-        new_docid, new_rev = api.upload(str(dst), None, None, existing_docid=docid, rev=rev)
-    return new_docid, new_rev
+def prepare_encrypted_share(api: PanshAPI, path: str, expected: CloudItem, folder_password: str) -> str:
+    item = resolve_item(api, path)
+    if expected != item:
+        raise pc.CryptError("文件已经修改，请重新选择分享目标")
+    store = KeyStore()
+    try:
+        with httpx.Client(follow_redirects=True) as client:
+            shares = FolderShares(api, client)
+            if item.is_dir:
+                password = _share_folder(api, client, item, store.snapshot(), shares, folder_password)
+            else:
+                password = _share_file(api, client, item, store.snapshot(), shares)
+        paths.refresh_explorer(path, remote_change=True)
+        return password
+    finally:
+        store.close()
 
 
 # ---------- receiver side ----------
@@ -205,22 +171,15 @@ def fetch_item_header(session, item) -> bytes:
     """Fetch the first HEADER_SIZE bytes of a shared file (recipient side)."""
     import pansh_link as pl
     auth = pl.get_download_auth(session, item)
-    headers = dict(auth.headers)
-    headers["Range"] = f"bytes=0-{pc.HEADER_SIZE - 1}"
-    resp = httpx.get(auth.url, headers=headers, verify=False, timeout=60, follow_redirects=True)
-    if resp.status_code == 206:
-        return resp.content
-    if resp.status_code == 200:
-        return resp.content[:pc.HEADER_SIZE]
-    resp.raise_for_status()
-    return b""
+    with httpx.Client(headers=auth.headers, follow_redirects=True) as client:
+        return read_remote_range(client, auth.url, 0, pc.HEADER_SIZE, timeout=60)
 
 
 def folder_manifest_item(children: list) -> object | None:
     for item in children:
         if getattr(item, "is_dir", False):
             continue
-        if getattr(item, "display_name", "") == pc.SHARE_MANIFEST or getattr(item, "name", "") == pc.SHARE_MANIFEST:
+        if is_manifest(getattr(item, "display_name", "")) or is_manifest(getattr(item, "name", "")):
             return item
     return None
 
@@ -234,8 +193,8 @@ def find_entry(manifest: dict, cipher_rel_path: str) -> dict | None:
 
 def entry_params(entry: dict) -> dict:
     return {
-        "content_key": _unb64(entry["content_key"]),
-        "header_nonce": _unb64(entry["header_nonce"]),
+        "content_key": base64.b64decode(entry["content_key"]),
+        "header_nonce": base64.b64decode(entry["header_nonce"]),
         "chunk_size": int(entry["chunk_size"]),
         "plaintext_size": int(entry["size"]),
         "total_chunks": int(entry["total_chunks"]),

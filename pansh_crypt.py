@@ -1,24 +1,11 @@
-"""Client-side envelope encryption for PanshFS vaults (P:\\Vault).
+"""PanshFS version 2 envelope encryption.
 
-File format (version 1):
-    Header (106 bytes):
-        8   magic  b"PFSENC01"
-        1   version = 1
-        1   flags = 0
-        4   chunk_size (big-endian uint32, default 65536)
-        16  file_id
-        12  header_nonce
-        48  AES-256-GCM(header_key, nonce=header_nonce, aad=prefix) plaintext:
-                content_key(32) || plaintext_size(>Q) || total_chunks(>Q)
-        16  GCM tag
-    Body: total_chunks records, each:
-        12  chunk nonce
-        <= chunk_size ciphertext
-        16  GCM tag
-        AAD = header_nonce || >Q chunk_index || >Q total_chunks
+An authenticated file header contains a random file key, the plaintext size,
+and the number of chunks. The header has a separate slot for encrypted shares.
+Each body record contains a 12-byte nonce, ciphertext and a 16-byte tag. Its
+associated data binds it to the header nonce, chunk index and chunk count.
 
-Empty files are stored as 0 bytes. Non-empty plaintext size can be derived
-from ciphertext size without reading the header.
+Encrypted empty files have an authenticated header and zero chunks.
 """
 from __future__ import annotations
 
@@ -28,15 +15,14 @@ import json
 import os
 import secrets
 import struct
-import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from argon2.low_level import Type as Argon2Type, hash_secret_raw
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM, AESSIV
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 MAGIC = b"PFSENC02"
@@ -53,14 +39,7 @@ SHARE_SLOT_SIZE = 16 + 12 + 12 + (32 + 8 + 8 + SHARE_NAME_MAX) + TAG_SIZE  # 232
 HEADER_SIZE = HEADER_BASE_SIZE + SHARE_SLOT_SIZE  # 338
 SHARE_MANIFEST = ".panshfs-share.json"
 SHARE_MANIFEST_AAD = b"panshfs-share-v1"
-NAME_SUFFIX = ".pfs"
-NAME_PAD_BLOCK = 32
-MAX_NAME_LEN = 250
-VAULT_FILE = ".panshfs-vault.json"
-VAULT_DIR_NAME = "Vault"
-VAULT_AAD = b"panshfs-vault-v1"
 HKDF_HEADER_INFO = b"panshfs-v1 header"
-HKDF_NAME_INFO = b"panshfs-v1 name"
 
 DEFAULT_KDF = {"name": "argon2id", "time_cost": 3, "memory_cost": 65536, "parallelism": 1}
 
@@ -83,7 +62,7 @@ class FileHeader:
     chunk_size: int
     file_id: bytes
     header_nonce: bytes
-    content_key: bytes
+    content_key: bytes = field(repr=False)
     plaintext_size: int
     total_chunks: int
     header_size: int = HEADER_SIZE
@@ -99,11 +78,6 @@ class FileHeader:
 def derive_header_key(mk: bytes) -> bytes:
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
                 info=HKDF_HEADER_INFO).derive(mk)
-
-
-def derive_name_key(mk: bytes) -> bytes:
-    return HKDF(algorithm=hashes.SHA256(), length=64, salt=None,
-                info=HKDF_NAME_INFO).derive(mk)
 
 
 def _b64(data: bytes) -> str:
@@ -137,21 +111,6 @@ def kdf_derive(password: str | bytes, salt: bytes, params: dict | None = None) -
                       r=int(params.get("r", 8)),
                       p=int(params.get("p", 1))).derive(secret)
     raise CryptError(f"不支持的 KDF：{name}")
-
-
-def _wrap_key(kek: bytes, mk: bytes, aad: bytes = VAULT_AAD) -> bytes:
-    nonce = secrets.token_bytes(NONCE_SIZE)
-    return nonce + AESGCM(kek).encrypt(nonce, mk, aad)
-
-
-def _unwrap_key(kek: bytes, blob: bytes, aad: bytes = VAULT_AAD) -> bytes:
-    if len(blob) < NONCE_SIZE + 16:
-        raise CorruptData("密钥包裹数据损坏")
-    nonce, ct = blob[:NONCE_SIZE], blob[NONCE_SIZE:]
-    try:
-        return AESGCM(kek).decrypt(nonce, ct, aad)
-    except InvalidTag as exc:
-        raise WrongPassword("密码不正确") from exc
 
 
 # ---------- file header / chunks ----------
@@ -210,8 +169,6 @@ def parse_header(header: bytes, mk: bytes) -> FileHeader:
         raise CorruptData("文件头负载长度异常")
     content_key = payload[:32]
     plaintext_size, total_chunks = struct.unpack(">QQ", payload[32:48])
-    if plaintext_size <= 0 or total_chunks <= 0:
-        raise CorruptData("文件头中的大小无效")
     expected = (plaintext_size + chunk_size - 1) // chunk_size
     if total_chunks != expected:
         raise CorruptData("文件头块数不一致")
@@ -238,19 +195,32 @@ def parse_base_prefix(header: bytes) -> tuple[int, bytes, bytes]:
     return chunk_size, header[14:30], header[30:42]
 
 
-def plaintext_size_from_cipher(csize: int) -> int:
-    """Plaintext size for a non-empty ciphertext; 0 stays 0."""
+def plaintext_size_from_cipher(csize: int, chunk_size: int = CHUNK_SIZE) -> int:
+    """Check record lengths and return the candidate plaintext size."""
     if csize == 0:
         return 0
-    if csize < HEADER_SIZE + CHUNK_OVERHEAD + 1:
+    if csize < HEADER_SIZE:
         raise CorruptData("密文长度无效")
     body = csize - HEADER_SIZE
-    full, rem = divmod(body, CHUNK_SIZE + CHUNK_OVERHEAD)
+    full, rem = divmod(body, chunk_size + CHUNK_OVERHEAD)
     if rem == 0:
-        return full * CHUNK_SIZE
+        return full * chunk_size
     if rem < CHUNK_OVERHEAD + 1:
         raise CorruptData("密文长度不是有效块结构")
-    return full * CHUNK_SIZE + (rem - CHUNK_OVERHEAD)
+    return full * chunk_size + (rem - CHUNK_OVERHEAD)
+
+
+def cipher_size(header: FileHeader) -> int:
+    return header.header_size + header.plaintext_size + header.total_chunks * CHUNK_OVERHEAD
+
+
+def is_ciphertext(header: bytes, size: int) -> bool:
+    try:
+        chunk_size, _, _ = parse_base_prefix(header)
+        plaintext_size_from_cipher(size, chunk_size)
+    except CryptError:
+        return False
+    return True
 
 
 def chunk_record_size(header: FileHeader, index: int) -> int:
@@ -324,28 +294,29 @@ def decrypt_chunks_slice(header: FileHeader, cipher_blob: bytes, first: int, las
 
 
 def encrypt_file(src: str | Path, dst: str | Path, mk: bytes,
-                 chunk_size: int = CHUNK_SIZE) -> tuple[int, int]:
+                 chunk_size: int = CHUNK_SIZE, *, share_password: str = "", share_name: str = "") -> tuple[int, int]:
     """Encrypt src -> dst with a fresh file key. Returns (plaintext_size, ciphertext_size)."""
     src = Path(src)
     dst = Path(dst)
     size = src.stat().st_size
-    if size == 0:
-        dst.write_bytes(b"")
-        return 0, 0
     total_chunks = (size + chunk_size - 1) // chunk_size
     content_key = secrets.token_bytes(32)
     file_id = secrets.token_bytes(16)
     header_nonce = secrets.token_bytes(NONCE_SIZE)
-    header = build_header(mk, content_key, size, total_chunks, chunk_size,
-                          file_id=file_id, header_nonce=header_nonce)
+    slot = None
+    if share_password:
+        prefix = _header_prefix(chunk_size, file_id, header_nonce)
+        slot = build_share_slot(prefix, content_key, size, total_chunks, share_name, share_password)
+    header = build_header(mk, content_key, size, total_chunks, chunk_size, file_id=file_id,
+                          header_nonce=header_nonce, share_slot=slot)
     written = 0
     with open(src, "rb") as fin, open(dst, "wb") as fout:
         fout.write(header)
         written += len(header)
         for index in range(total_chunks):
             plain = fin.read(chunk_size)
-            if not plain:
-                break
+            if len(plain) != min(chunk_size, size - index * chunk_size):
+                raise CryptError("加密期间文件大小发生变化")
             record = encrypt_chunk(content_key, header_nonce, index, total_chunks, plain)
             fout.write(record)
             written += len(record)
@@ -365,19 +336,7 @@ def decrypt_file(src: str | Path, dst: str | Path, mk: bytes) -> int:
     with open(src, "rb") as fin:
         header_bytes = fin.read(HEADER_SIZE)
         header = parse_header(header_bytes, mk)
-        total = 0
-        with open(dst, "wb") as fout:
-            for index in range(header.total_chunks):
-                record = fin.read(chunk_record_size(header, index))
-                if len(record) != chunk_record_size(header, index):
-                    raise CorruptData("密文被截断")
-                plain = decrypt_chunk(header.content_key, header.header_nonce,
-                                      index, header.total_chunks, record)
-                fout.write(plain)
-                total += len(plain)
-        if total != header.plaintext_size:
-            raise CorruptData("解密后大小与文件头不一致")
-    return total
+    return decrypt_file_using_header(src, dst, header)
 
 
 def encrypt_bytes(data: bytes, mk: bytes) -> bytes:
@@ -417,7 +376,8 @@ def build_share_slot(base_prefix: bytes, content_key: bytes, plaintext_size: int
     share_key = kdf_derive(share_password, salt, params)
     name_bytes = unicodedata.normalize("NFC", plaintext_name).encode("utf-8")
     if len(name_bytes) > SHARE_NAME_MAX:
-        name_bytes = name_bytes[:SHARE_NAME_MAX]
+        # The unmodified cloud name is the source of truth for long names.
+        name_bytes = b""
     name_pad = name_bytes + bytes(SHARE_NAME_MAX - len(name_bytes))
     payload = content_key + struct.pack(">QQ", plaintext_size, total_chunks) + name_pad
     share_nonce = secrets.token_bytes(NONCE_SIZE)
@@ -434,12 +394,21 @@ def build_share_slot(base_prefix: bytes, content_key: bytes, plaintext_size: int
 def patch_share_slot(src: str | Path, dst: str | Path, mk: bytes,
                      share_password: str, plaintext_name: str, *,
                      kdf: dict | None = None) -> None:
-    """Copy ciphertext src -> dst with the header share slot filled in."""
+    with open(src, "rb") as handle:
+        header = parse_header(handle.read(HEADER_SIZE), mk)
+    patch_share_slot_using_header(src, dst, header, share_password, plaintext_name, kdf=kdf)
+
+
+def patch_share_slot_using_header(src: str | Path, dst: str | Path, header: FileHeader,
+                                  share_password: str, plaintext_name: str, *, kdf: dict | None = None) -> None:
+    """Copy a verified ciphertext and replace its independent share slot."""
     src = Path(src)
     dst = Path(dst)
     with open(src, "rb") as fin:
         header_bytes = fin.read(HEADER_SIZE)
-        header = parse_header(header_bytes, mk)
+        prefix = parse_base_prefix(header_bytes)
+        if prefix != (header.chunk_size, header.file_id, header.header_nonce) or src.stat().st_size != cipher_size(header):
+            raise CorruptData("文件版本在分享期间发生变化")
         slot = build_share_slot(header_bytes[:HEADER_PREFIX_SIZE],
                                 header.content_key, header.plaintext_size,
                                 header.total_chunks, plaintext_name,
@@ -462,6 +431,7 @@ def parse_share_slot(header_bytes: bytes, share_password: str) -> dict:
     salt, kdf, nonce, ct = _parse_share_fields(header_bytes)
     if not any(salt) or not any(ct):
         raise CryptError("该文件没有加密分享信息")
+    _check_share_kdf(kdf)
     share_key = kdf_derive(share_password, salt, kdf)
     try:
         payload = AESGCM(share_key).decrypt(nonce, ct, header_bytes[:HEADER_PREFIX_SIZE])
@@ -490,34 +460,41 @@ def parse_share_slot(header_bytes: bytes, share_password: str) -> dict:
     }
 
 
-def decrypt_file_with_params(src: str | Path, dst: str | Path, *, content_key: bytes,
-                             header_nonce: bytes, chunk_size: int,
-                             plaintext_size: int, total_chunks: int) -> int:
-    """Decrypt a PanshFS ciphertext file given chunk parameters (no vault key)."""
+def decrypt_file_using_header(src: str | Path, dst: str | Path, header: FileHeader) -> int:
     src = Path(src)
     dst = Path(dst)
     csize = src.stat().st_size
-    if plaintext_size == 0:
-        if csize != 0:
-            raise CorruptData("空文件密文长度异常")
+    if header.plaintext_size == 0 and csize == 0:
         dst.write_bytes(b"")
         return 0
-    header = FileHeader(VERSION, chunk_size, b"", header_nonce, content_key,
-                        plaintext_size, total_chunks, header_size=HEADER_SIZE)
+    if csize != cipher_size(header):
+        raise CorruptData("密文大小与文件头不一致")
     total = 0
     with open(src, "rb") as fin, open(dst, "wb") as fout:
-        fin.seek(HEADER_SIZE)
-        for index in range(total_chunks):
+        chunk_size, file_id, nonce = parse_base_prefix(fin.read(header.header_size))
+        if chunk_size != header.chunk_size or nonce != header.header_nonce or (header.file_id and file_id != header.file_id):
+            raise CorruptData("读取期间密文文件已经更改")
+        for index in range(header.total_chunks):
             size = chunk_record_size(header, index)
             record = fin.read(size)
             if len(record) != size:
                 raise CorruptData("密文被截断")
-            plain = decrypt_chunk(content_key, header_nonce, index, total_chunks, record)
+            plain = decrypt_chunk(header.content_key, header.header_nonce, index,
+                                  header.total_chunks, record)
             fout.write(plain)
             total += len(plain)
-    if total != plaintext_size:
+    if total != header.plaintext_size:
         raise CorruptData("解密后大小不一致")
     return total
+
+
+def decrypt_file_with_params(src: str | Path, dst: str | Path, *, content_key: bytes,
+                             header_nonce: bytes, chunk_size: int,
+                             plaintext_size: int, total_chunks: int) -> int:
+    """Decrypt a PanshFS ciphertext file given chunk parameters (no master key)."""
+    header = FileHeader(VERSION, chunk_size, b"", header_nonce, content_key,
+                        plaintext_size, total_chunks)
+    return decrypt_file_using_header(src, dst, header)
 
 
 def decrypt_file_with_share(src: str | Path, dst: str | Path,
@@ -565,15 +542,18 @@ def decrypt_manifest(blob: bytes, share_password: str) -> dict:
         data = json.loads(blob.decode("utf-8"))
     except Exception as exc:
         raise CorruptData("加密分享清单格式无效") from exc
-    if int(data.get("version", 0)) != 1:
+    if not isinstance(data, dict) or data.get("version") != 1:
         raise CryptError("不支持的加密分享清单版本")
     params = data.get("kdf") or DEFAULT_KDF
+    _check_share_kdf(params)
     try:
         salt = _unb64(data["salt"])
         nonce = _unb64(data["nonce"])
         ct = _unb64(data["ciphertext"])
     except Exception as exc:
         raise CorruptData("加密分享清单损坏") from exc
+    if len(salt) != 16 or len(nonce) != NONCE_SIZE or len(ct) < TAG_SIZE:
+        raise CorruptData("加密分享清单的字段长度无效")
     key = kdf_derive(share_password, salt, params)
     try:
         raw = AESGCM(key).decrypt(nonce, ct, SHARE_MANIFEST_AAD)
@@ -585,214 +565,24 @@ def decrypt_manifest(blob: bytes, share_password: str) -> dict:
         raise CorruptData("加密分享清单内容无效") from exc
 
 
-# ---------- filename encryption ----------
-
-def _pad_name(data: bytes) -> bytes:
-    pad = NAME_PAD_BLOCK - (len(data) % NAME_PAD_BLOCK)
-    if pad == 0:
-        pad = NAME_PAD_BLOCK
-    return data + bytes([pad]) * pad
-
-
-def _unpad_name(data: bytes) -> bytes:
-    if not data:
-        raise CorruptData("文件名为空")
-    pad = data[-1]
-    if pad < 1 or pad > NAME_PAD_BLOCK or len(data) < pad:
-        raise CorruptData("文件名填充无效")
-    if data[-pad:] != bytes([pad]) * pad:
-        raise CorruptData("文件名填充无效")
-    return data[:-pad]
-
-
-def encrypt_name(name: str, name_key: bytes, aad: bytes = b"") -> str:
-    if not name:
-        raise CryptError("文件名不能为空")
-    raw = unicodedata.normalize("NFC", name).encode("utf-8")
-    if len(raw) > 180:
-        raise CryptError("文件名过长，无法加密存储")
-    siv = AESSIV(name_key).encrypt(_pad_name(raw), [aad] if aad else None)
-    encoded = base64.b32encode(siv).decode("ascii").rstrip("=").lower()
-    out = encoded + NAME_SUFFIX
-    if len(out) > MAX_NAME_LEN:
-        raise CryptError("加密后的文件名过长")
-    return out
-
-
-def decrypt_name(cipher_name: str, name_key: bytes, aad: bytes = b"") -> str:
-    if not cipher_name.endswith(NAME_SUFFIX):
-        raise CorruptData("不是加密文件名")
-    body = cipher_name[:-len(NAME_SUFFIX)].upper()
-    pad = (-len(body)) % 8
-    try:
-        siv = base64.b32decode(body + "=" * pad)
-    except Exception as exc:
-        raise CorruptData("加密文件名编码无效") from exc
-    try:
-        raw = AESSIV(name_key).decrypt(siv, [aad] if aad else None)
-    except InvalidTag as exc:
-        raise WrongPassword("文件名解密失败（密钥不匹配或名称被篡改）") from exc
-    return _unpad_name(raw).decode("utf-8")
-
-
-def is_encrypted_name(name: str) -> bool:
-    return name.endswith(NAME_SUFFIX)
-
-
-# ---------- vault config ----------
-
-@dataclass
-class VaultConfig:
-    version: int
-    vault_id: str
-    chunk_size: int
-    kdf: dict
-    salt: bytes
-    wrapped_mk: bytes
-    recovery_salt: bytes
-    recovery_wrapped_mk: bytes
-    created_at: str
-    name_binding: str = "global"
-
-    def to_dict(self) -> dict:
-        return {
-            "version": self.version,
-            "vault_id": self.vault_id,
-            "chunk_size": self.chunk_size,
-            "kdf": self.kdf,
-            "salt": _b64(self.salt),
-            "wrapped_mk": _b64(self.wrapped_mk),
-            "recovery_salt": _b64(self.recovery_salt),
-            "recovery_wrapped_mk": _b64(self.recovery_wrapped_mk),
-            "created_at": self.created_at,
-            "name_binding": self.name_binding,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict) -> "VaultConfig":
-        if int(data.get("version", 0)) != 1:
-            raise CryptError("不支持的保险库版本")
-        return cls(
-            version=1,
-            vault_id=str(data["vault_id"]),
-            chunk_size=int(data.get("chunk_size") or CHUNK_SIZE),
-            kdf=dict(data.get("kdf") or DEFAULT_KDF),
-            salt=_unb64(data["salt"]),
-            wrapped_mk=_unb64(data["wrapped_mk"]),
-            recovery_salt=_unb64(data["recovery_salt"]),
-            recovery_wrapped_mk=_unb64(data["recovery_wrapped_mk"]),
-            created_at=str(data.get("created_at") or ""),
-            name_binding=str(data.get("name_binding") or "global"),
-        )
-
-    def to_bytes(self) -> bytes:
-        return json.dumps(self.to_dict(), ensure_ascii=False, indent=2).encode("utf-8")
-
-    @classmethod
-    def from_bytes(cls, data: bytes) -> "VaultConfig":
-        return cls.from_dict(json.loads(data.decode("utf-8")))
-
-
-def encode_recovery_key(raw: bytes) -> str:
-    text = base64.b32encode(raw).decode("ascii").rstrip("=")
-    return "-".join(text[i:i + 4] for i in range(0, len(text), 4))
-
-
-def decode_recovery_key(text: str) -> bytes:
-    cleaned = "".join(ch for ch in (text or "").upper() if ch.isalnum())
-    pad = (-len(cleaned)) % 8
-    try:
-        raw = base64.b32decode(cleaned + "=" * pad)
-    except Exception as exc:
-        raise CryptError("恢复密钥格式不正确") from exc
-    if len(raw) != 16:
-        raise CryptError("恢复密钥长度不正确")
-    return raw
-
-
-class Vault:
-    def __init__(self, mk: bytes, config: VaultConfig):
-        if len(mk) != 32:
-            raise CryptError("主密钥长度不正确")
-        self.mk = mk
-        self.config = config
-        self.header_key = derive_header_key(mk)
-        self.name_key = derive_name_key(mk)
-
-    @classmethod
-    def create(cls, password: str, *, kdf: dict | None = None,
-               name_binding: str = "global") -> tuple["Vault", str]:
-        if not password or len(password) < 4:
-            raise CryptError("保险库密码至少 4 个字符")
-        params = {**DEFAULT_KDF, **(kdf or {})}
-        mk = secrets.token_bytes(32)
-        salt = secrets.token_bytes(16)
-        recovery_raw = secrets.token_bytes(16)
-        recovery_salt = secrets.token_bytes(16)
-        kek = kdf_derive(password, salt, params)
-        rec_kek = kdf_derive(recovery_raw, recovery_salt, params)
-        cfg = VaultConfig(
-            version=1,
-            vault_id=secrets.token_hex(16),
-            chunk_size=CHUNK_SIZE,
-            kdf=params,
-            salt=salt,
-            wrapped_mk=_wrap_key(kek, mk),
-            recovery_salt=recovery_salt,
-            recovery_wrapped_mk=_wrap_key(rec_kek, mk),
-            created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            name_binding=name_binding,
-        )
-        return cls(mk, cfg), encode_recovery_key(recovery_raw)
-
-    @classmethod
-    def unlock(cls, config: VaultConfig, password: str) -> "Vault":
-        kek = kdf_derive(password, config.salt, config.kdf)
-        mk = _unwrap_key(kek, config.wrapped_mk)
-        return cls(mk, config)
-
-    @classmethod
-    def unlock_with_recovery(cls, config: VaultConfig, recovery_text: str) -> "Vault":
-        raw = decode_recovery_key(recovery_text)
-        kek = kdf_derive(raw, config.recovery_salt, config.kdf)
-        mk = _unwrap_key(kek, config.recovery_wrapped_mk)
-        return cls(mk, config)
-
-    def change_password(self, new_password: str, *, kdf: dict | None = None) -> VaultConfig:
-        if not new_password or len(new_password) < 4:
-            raise CryptError("保险库密码至少 4 个字符")
-        params = {**self.config.kdf, **(kdf or {})}
-        salt = secrets.token_bytes(16)
-        kek = kdf_derive(new_password, salt, params)
-        cfg = VaultConfig(
-            version=self.config.version,
-            vault_id=self.config.vault_id,
-            chunk_size=self.config.chunk_size,
-            kdf=params,
-            salt=salt,
-            wrapped_mk=_wrap_key(kek, self.mk),
-            recovery_salt=self.config.recovery_salt,
-            recovery_wrapped_mk=self.config.recovery_wrapped_mk,
-            created_at=self.config.created_at,
-            name_binding=self.config.name_binding,
-        )
-        self.config = cfg
-        return cfg
-
-    def encrypt_name(self, name: str) -> str:
-        return encrypt_name(name, self.name_key)
-
-    def decrypt_name(self, cipher_name: str) -> str:
-        return decrypt_name(cipher_name, self.name_key)
-
-    def encrypt_file(self, src, dst) -> tuple[int, int]:
-        return encrypt_file(src, dst, self.mk, self.config.chunk_size)
-
-    def decrypt_file(self, src, dst) -> int:
-        return decrypt_file(src, dst, self.mk)
-
-    def parse_header(self, header: bytes) -> FileHeader:
-        return parse_header(header, self.mk)
+def _check_share_kdf(params: dict) -> None:
+    # Share parameters come from the stored header/manifest before authentication.
+    if not isinstance(params, dict):
+        raise CorruptData("加密分享 KDF 无效")
+    name = params.get("name", "argon2id")
+    if name == "argon2id":
+        values = {**DEFAULT_KDF, **params}
+        cost, memory, parallel = (values[key] for key in ("time_cost", "memory_cost", "parallelism"))
+        if (all(type(value) is int for value in (cost, memory, parallel))
+                and 1 <= cost <= 6 and 1 <= parallel <= 4 and 8 * parallel <= memory <= 131072):
+            return
+    elif name == "scrypt":
+        n, r, p = (params.get(key, default) for key, default in (("n", 1 << 15), ("r", 8), ("p", 1)))
+        if (all(type(value) is int for value in (n, r, p))
+                and 2 <= n and n & (n - 1) == 0 and 1 <= r <= 16 and 1 <= p <= 4
+                and n * r <= 1 << 20):
+            return
+    raise CorruptData("加密分享 KDF 参数超出范围")
 
 
 # ---------- DPAPI local key cache ----------
@@ -818,9 +608,9 @@ def _dpapi_call(func_name: str, data: bytes) -> bytes:
     blob_in = _DATA_BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
     blob_out = _DATA_BLOB()
     if func_name == "CryptProtectData":
-        ok = func(ctypes.byref(blob_in), "PanshFS vault", None, None, None, 0, ctypes.byref(blob_out))
+        ok = func(ctypes.byref(blob_in), "PanshFS", None, None, None, 1, ctypes.byref(blob_out))
     else:
-        ok = func(ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out))
+        ok = func(ctypes.byref(blob_in), None, None, None, None, 1, ctypes.byref(blob_out))
     if not ok:
         raise CryptError(f"DPAPI {func_name} 失败")
     try:
@@ -835,38 +625,3 @@ def dpapi_protect(data: bytes) -> bytes:
 
 def dpapi_unprotect(data: bytes) -> bytes:
     return _dpapi_call("CryptUnprotectData", data)
-
-
-def dpapi_cache_path(data_dir: Path | str) -> Path:
-    return Path(data_dir) / "vault" / "mk.dpapi"
-
-
-def save_dpapi_cache(vault: Vault, data_dir: Path | str) -> Path:
-    path = dpapi_cache_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    blob = dpapi_protect(vault.mk)
-    payload = {
-        "vault_id": vault.config.vault_id,
-        "blob": _b64(blob),
-    }
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return path
-
-
-def load_dpapi_cache(config: VaultConfig, data_dir: Path | str) -> Vault | None:
-    path = dpapi_cache_path(data_dir)
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        if payload.get("vault_id") != config.vault_id:
-            return None
-        mk = dpapi_unprotect(_unb64(payload["blob"]))
-        return Vault(mk, config)
-    except Exception:
-        return None
-
-
-def clear_dpapi_cache(data_dir: Path | str) -> None:
-    try:
-        dpapi_cache_path(data_dir).unlink()
-    except OSError:
-        pass

@@ -1,7 +1,9 @@
 """Central paths, logging, mount point, and frozen-resource helpers."""
 import ctypes
+import hashlib
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 APP_NAME = "PanshFS"
@@ -39,6 +41,65 @@ def get_mount() -> str:
 
 
 MOUNT = get_mount()
+REMOTE_CHANGE_FILE = DATA_DIR / "remote-change"
+
+
+def remote_change_stamp() -> int:
+    try:
+        return REMOTE_CHANGE_FILE.stat().st_mtime_ns
+    except FileNotFoundError:
+        return 0
+
+
+def refresh_explorer(path: str | None = None, *, remote_change=False) -> None:
+    if remote_change:
+        try:
+            REMOTE_CHANGE_FILE.touch()
+        except OSError:
+            import logging
+            logging.exception("could not invalidate WinFsp metadata after a cloud change")
+    shell = ctypes.windll.shell32
+    shell.SHChangeNotify.argtypes = [ctypes.c_long, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+    shell.SHChangeNotify.restype = None
+    if path:
+        shell.SHChangeNotify(0x00000800, 0x0005, ctypes.c_wchar_p(path), None)  # ATTRIBUTES
+    if path:
+        shell.SHChangeNotify(0x00002000, 0x0005, ctypes.c_wchar_p(path), None)  # UPDATEITEM
+    parent = str(Path(path).parent) if path else MOUNT + "\\"
+    shell.SHChangeNotify(0x00001000, 0x0005, ctypes.c_wchar_p(parent), None)  # UPDATEDIR
+
+
+def mount_marker():
+    name = rf"Local\PanshFS_Mount_{MOUNT[0].upper()}"
+    return _make_mutex(name)
+
+
+def _make_mutex(name: str):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    handle = kernel.CreateMutexW(None, False, name)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return handle
+
+
+@contextmanager
+def cloud_write_lock(docid: str):
+    """Serialize replacements of the same cloud object between local processes."""
+    digest = hashlib.sha256(docid.encode("utf-8")).hexdigest()
+    handle = _make_mutex(rf"Local\PanshFS_Write_{digest}")
+    kernel = _k32()
+    try:
+        result = kernel.WaitForSingleObject(ctypes.c_void_p(handle), 30000)
+        if result not in (0, 0x80):
+            raise TimeoutError("文件有其他操作正在写入，请稍后重试")
+        try:
+            yield
+        finally:
+            kernel.ReleaseMutex(ctypes.c_void_p(handle))
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(handle))
 
 
 def ensure_dirs() -> None:

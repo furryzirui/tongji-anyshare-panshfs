@@ -7,5 +7,6 @@ rsa==4.9.1
 pyasn1
 cffi
 truststore
+tzdata
 cryptography==50.0.2
 argon2-cffi==25.1.0

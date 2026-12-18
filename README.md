@@ -52,166 +52,49 @@ WinFsp kernel driver  ->  PanshFS (Python, user mode)
 Tongji AnyShare (yunpan.tongji.edu.cn)
 ```
 
-## Features
+## Local preview
 
-- `P:` read/write drive; on-demand downloads; HTTP Range for large files.
-- Single-request uploads under 5 GiB; 200 MiB multipart above.
-- Tray: mount/unmount, open the drive/web UI, share, clear cache.
-- Share dialog:
-  - 共享给任意用户 (anonymous, external): password, preview/download/upload.
-  - 共享给指定用户 (realname, org-internal): user search and department tree,
-    uniform permission tier.
-  - Expiry: 1 / 7 / 30 days, permanent, or a custom date.
-- Explorer context menu on `P:\` files and folders (classic "Show more options").
-- Links are verified before being returned; `202` approval is reported.
-- Tray share-link downloader: paste an AnyShare link, list files/folders,
-  resume with HTTP Range, handle password-protected links, and decrypt
-  encrypted shares.
-- Vault (`P:\Vault\`): transparent client-side encryption (AES-256-GCM chunks,
-  AES-256-SIV file names, Argon2id, DPAPI auto-unlock); the server
-  only stores ciphertext.
-- Encrypted sharing: share vault items with an independent share password
-  (separate from the AnyShare link password); recipients decrypt via the
-  PanshFS link downloader.
+- The tray shows the used and total personal AnyShare quota. One item toggles mounting and another handles signing in or out.
+- Open **加密设置** (Encryption settings) to add, import, or delete keys and choose the upload key. Turn on **加密上传** (Encrypt uploads) in the tray to encrypt new and copied files before upload. Existing PanshFS ciphertext is uploaded byte for byte.
+- Cloud names and extensions remain unchanged. Explorer shows a lock badge on files stored as ciphertext. The drive opens a decrypted view when a saved key matches and serves the stored ciphertext when no key matches.
+- The modern Windows 11 context menu has a **PanshFS** group with **加密 / 更换密钥** (Encrypt / Change key), **解密** (Decrypt), **加密设置** (Encryption settings), and **分享** (Share). Folder selections support sharing and settings. Confirming the Decrypt action replaces the current cloud version with plaintext.
+- The Windows user profile protects the local key store with DPAPI. To regain access after deleting a key, import a saved copy of that key. The previous Vault folder appears as an ordinary folder. The Vault manager and recovery-key workflow have been removed.
 
-## Download
+## Sharing and transfers
 
-Grab an installer from [Releases](https://github.com/fibriformSyrup/tongji-anyshare-panshfs/releases/latest):
+1. Choose **PanshFS → 分享** in Explorer. Plaintext items support anonymous and named-recipient sharing. Encrypted items use an anonymous link and an independent encryption password.
+2. When the link is active, PanshFS copies the link and any link-access and encryption passwords. Single-file shares generate an independent password. Folder shares include an encrypted manifest.
+3. Recipients transfer the file or whole folder through the AnyShare website. In **加密设置 → 导入加密分享密码**, paste the encryption password or full share message. Open the transferred file from the PanshFS drive for transparent decryption. The cloud copy remains encrypted. A folder transfer should include its manifest.
 
-- **`PanshFS-Setup-Online.exe`** — downloads WinFsp during setup.
-- **`PanshFS-Setup-Offline.exe`** — includes WinFsp 2.2.26323 (no network needed).
+AnyShare can see names, sizes, directory structure, and timestamps. Local caches and temporary files may contain decrypted content.
 
-If GitHub is unreachable (common on some campus networks), use the offline
-installer; the online one fetches WinFsp from the WinFsp GitHub release.
+## Build and deploy
 
-Supported: **Windows 10 22H2+ / Windows 11, x64**. ARM64 and x86 are not
-supported (winfspy has no ARM64 wheel). The installer installs per-user; only
-WinFsp needs one UAC prompt. After install, sign in with your Tongji account and
-`P:` appears; the tray and the Explorer menu are ready.
-
-On Windows 11 the share verb lives under **Show more options**.
-
-## From source (developers)
-
-### Requirements
-
-- Windows 10/11 x64
-- [WinFsp](https://winfsp.dev/) 2.2+ (driver; GPLv3 with FLOSS exception)
-- Python 3.11
-
-### Install
-
-```bash
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-```
-
-Optional Explorer verb:
+The preview targets Windows 11 x64. Install Python 3.11, WinFsp 2.2, the Visual Studio C++ x64 build tools, and the Windows SDK. The fork has no published Release.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File install-share-menu.ps1
+py -3.11 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt 'pyinstaller>=6.3,<7'
+.venv\Scripts\python.exe -m unittest discover -s tests -p 'test*.py' -v
+.venv\Scripts\python.exe -m PyInstaller --noconfirm PanshFS.spec
+.\build-explorer.ps1 -SignForLocalTesting
+.\deploy-local.ps1
 ```
 
-Remove it with `uninstall-share-menu.ps1`.
+Deployment installs the preview into `%LOCALAPPDATA%\Programs\PanshFS Test`, adds **PanshFS 测试版** to Start, and launches the tray and `P:` drive. The first Explorer extension installation requires administrator approval for the local signing certificate and lock badge registration. Reopen Explorer windows that were open during setup if they have not refreshed.
 
-### Run
-
-```bash
-.venv\Scripts\python panshfs_main.py --tray    # tray + auto-mount
-.venv\Scripts\python panshfs_main.py --fs      # foreground filesystem
-.venv\Scripts\python panshfs_main.py --share "P:\file.zip"
-.venv\Scripts\python panshfs_main.py --login
-```
-
-The first run opens a GUI login for your Tongji account; no Pansh CLI login is
-required. An existing Pansh profile is imported automatically.
-
-## Share
-
-- Right-click a file/folder on `P:` -> Show more options -> **PanshFS 分享…**
-- Or tray -> **分享…**
-- Or CLI:
-
-```bash
-python pansh_share.py "P:\file.zip" --days 7
-python pansh_share.py "P:\file.zip" --permanent --password 1234
-python pansh_share.py "P:\file.zip" --realname --to department:<id> --days 30
-python pansh_share.py --delete <link_id>
-```
-
-## Link downloader
-
-Tray -> **解析分享链接…** (or `PanshFS.exe --link-dl "<url>"`):
-
-- Accepts `https://yunpan.tongji.edu.cn/link/<id>` links (file or folder).
-- Password-protected links prompt for the AnyShare access password.
-- Downloads stream to `.part` files and resume with HTTP Range; works for
-  files larger than 5 GiB (the 5 GiB limit only applies to single-request
-  uploads).
-- Encrypted shares prompt for the separate **加密分享密码**.
-
-## Encrypted vault
-
-1. Tray -> **保险库…** -> initialize a password. The recovery key is shown
-   once; store it offline.
-2. Files and folders under `P:\Vault\` are encrypted on this machine before
-   upload; the server sees ciphertext names (`*.pfs`) and ciphertext content.
-3. Unlock is automatic on this device via Windows DPAPI; **锁定** removes the
-   local DPAPI cache. Use the recovery key to reset a forgotten password.
-4. Encrypted sharing: right-click an item inside `P:\Vault\` -> **PanshFS 分享…**
-   -> set an independent **加密分享密码** (≥ 8 chars). The link title is generic
-   (`加密分享`). The recipient opens the link with the PanshFS link downloader
-   and enters the share password to decrypt.
-   - Folder shares write an encrypted `.panshfs-share.json` manifest in the folder.
-   - Single-file shares add a share slot to the file header and re-upload that
-     file (the dialog warns about large files; prefer folder shares for them).
-
-Security notes:
-
-- The encryption share password must NOT be the AnyShare link access password:
-  AnyShare knows the link password, which would let the server decrypt. The
-  dialog keeps them as two separate fields.
-- Metadata (ciphertext sizes, file count, timestamps, directory structure) is
-  still visible to the server. Losing both the vault password and the recovery
-  key makes the data unrecoverable. DPAPI protects against offline disk access
-  or other Windows users, not against malware in the same user session.
-- The local cache/temp directories (`%LOCALAPPDATA%\PanshFS\data`) still hold
-  plaintext while files are open.
-
-## Troubleshooting
-
-- **WinFsp not found**: install WinFsp 2.2+ and reboot if needed.
-- **401 / login errors**: tray -> **登录…**, or run `python panshfs_main.py --login`.
-- **Context menu missing**: it lives under **Show more options** on Windows 11.
-  Re-run the installer; the verb is HKCU and only applies to `P:`. The dialog
-  still rejects non-`P:` paths.
-- **Share returns "not active"**: campus throttling or approval; wait a minute or
-  check the web UI. A `202` means approval was submitted.
-- **Large file write is slow**: the upload API replaces the whole file; the first
-  write-open downloads it.
+To run directly from source, use `.venv\Scripts\python.exe panshfs_main.py --tray`. The Windows 11 menu uses the deployed app and shell extension. Use `.\install-explorer.ps1 -Uninstall` to unregister that extension.
 
 ## Development
 
-```
-pansh_paths.py      data/log paths, mount point, stop event
-pansh_auth.py       in-process Tongji login/refresh (app-owned credentials)
-pansh_api.py        Pansh API client + auth refresh
-pansh_share.py      share-link API layer + CLI
-pansh_link.py       share-link resolver + Range downloader
-pansh_crypt.py      vault encryption format (AES-GCM/AES-SIV/Argon2id/DPAPI)
-pansh_vault.py      vault lifecycle (init/unlock/change password)
-pansh_share_crypt.py encrypted-share manifest + share slot helpers
-panshfs.py          WinFsp filesystem (P:, vault path mapping)
-panshfs_tray.py     system tray
-login_dialog.py     first-run GUI login
-share_dialog.py     standalone share dialog
-link_download_dialog.py  share-link downloader dialog
-vault_dialog.py     vault manager dialog
-panshfs_main.py     single entrypoint (--fs/--tray/--share/--link-dl/--vault/--login/--stop)
-PanshFS.spec        PyInstaller onedir spec
-installer.iss       Inno Setup installer (online/offline)
-build.ps1           build the frozen app and both installers
-```
+| File | Role |
+| --- | --- |
+| `panshfs.py` | WinFsp drive and upload policy |
+| `pansh_keys.py`, `keys_dialog.py` | Local key store and encryption settings |
+| `pansh_crypt.py`, `pansh_content.py` | Chunked encryption, ciphertext recognition, and key matching |
+| `pansh_share_crypt.py`, `pansh_manifests.py` | Encrypted sharing and reads after transfer |
+| `pansh_file_operations.py`, `file_crypto_dialog.py` | Explicit encryption, key changes, and decryption |
+| `panshfs_tray.py`, `shell/` | Tray, Windows 11 context menu, and lock badge |
 
 ## Branding
 
