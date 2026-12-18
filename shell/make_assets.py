@@ -23,7 +23,7 @@ def main(output: Path) -> None:
     # The shell can draw an overlay on a full icon-sized canvas. Keep the
     # mark itself in the lower left and leave the rest transparent.
     canvas = Image.new("RGBA", (256, 256))
-    badge = icon.resize((94, 94), Image.Resampling.LANCZOS)
+    badge = icon.resize((108, 108), Image.Resampling.LANCZOS)
     canvas.alpha_composite(badge, (0, canvas.height - badge.height))
     sizes = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
     canvas.save(output.parent / "unlocked-corner.ico", sizes=[(size, size) for size in sizes], bitmap_format="bmp")

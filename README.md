@@ -81,7 +81,7 @@ py -3.11 -m venv .venv
 .\build.ps1
 ```
 
-The build produces `dist\PanshFS-Setup-0.3.4-Preview-x64.exe`. Setup installs to `%LOCALAPPDATA%\Programs\PanshFS Test` and retains the existing login and key store. Start the app from the installer or the **PanshFS 测试版** Start shortcut. Reopen Explorer windows that were open during setup if the menu or property tab has not refreshed.
+The build produces `dist\PanshFS-Setup-0.3.5-Preview-x64.exe`. Setup installs to `%LOCALAPPDATA%\Programs\PanshFS Test` and retains the existing login and key store. Start the app from the installer or the **PanshFS 测试版** Start shortcut. Reopen Explorer windows that were open during setup if the menu or property tab has not refreshed.
 
 To run directly from source, use `.venv\Scripts\python.exe panshfs_main.py --tray`. The Windows 11 menu uses the deployed app and shell extension. Use `.\install-explorer.ps1 -Uninstall` to unregister that extension.
 

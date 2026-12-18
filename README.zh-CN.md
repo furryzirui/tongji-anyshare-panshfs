@@ -78,7 +78,7 @@ py -3.11 -m venv .venv
 .\build.ps1
 ```
 
-构建包位于 `dist\PanshFS-Setup-0.3.4-Preview-x64.exe`。安装到 `%LOCALAPPDATA%\Programs\PanshFS Test`，沿用现有登录和本机密钥库。安装向导可直接启动应用，或从开始菜单启动 **PanshFS 测试版**。如果已打开的资源管理器窗口没有显示新菜单或属性页，重新打开该窗口。
+构建包位于 `dist\PanshFS-Setup-0.3.5-Preview-x64.exe`。安装到 `%LOCALAPPDATA%\Programs\PanshFS Test`，沿用现有登录和本机密钥库。安装向导可直接启动应用，或从开始菜单启动 **PanshFS 测试版**。如果已打开的资源管理器窗口没有显示新菜单或属性页，重新打开该窗口。
 
 仅运行源码可使用 `.venv\Scripts\python.exe panshfs_main.py --tray`。Windows 11 一级菜单使用本地部署的应用和扩展。用 `.\install-explorer.ps1 -Uninstall` 可以移除扩展注册。
 
