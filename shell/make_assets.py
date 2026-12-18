@@ -12,11 +12,11 @@ def unlocked_badge(size: int) -> Image.Image:
     mark = Image.new("RGBA", (80, 80))
     draw = ImageDraw.Draw(mark)
     draw.rounded_rectangle((1, 1, 78, 78), radius=17, fill="#006b61", outline="white", width=7)
-    draw.line((36, 42, 36, 26), fill="white", width=8)
-    draw.arc((32, 15, 60, 44), start=180, end=360, fill="white", width=8)
-    draw.line((56, 26, 56, 32), fill="white", width=8)
-    draw.rounded_rectangle((17, 40, 55, 65), radius=5, fill="white")
-    draw.rectangle((33, 48, 40, 57), fill="#006b61")
+    stroke = 10 if size <= 24 else 8
+    shackle = (29, 41, 29, 26, 31, 21, 36, 17, 45, 16, 54, 19, 58, 25)
+    draw.line(shackle, fill="white", width=stroke, joint="curve")
+    draw.rounded_rectangle((16, 42, 58, 67), radius=5, fill="white")
+    draw.rectangle((33, 50, 41, 59), fill="#006b61")
     canvas = Image.new("RGBA", (size, size))
     canvas.alpha_composite(mark.resize((side, side), Image.Resampling.LANCZOS), (0, size - side))
     return canvas
