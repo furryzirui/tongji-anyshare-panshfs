@@ -64,6 +64,15 @@ Tongji AnyShare (yunpan.tongji.edu.cn)
   - Expiry: 1 / 7 / 30 days, permanent, or a custom date.
 - Explorer context menu on `P:\` files and folders (classic "Show more options").
 - Links are verified before being returned; `202` approval is reported.
+- Tray share-link downloader: paste an AnyShare link, list files/folders,
+  resume with HTTP Range, handle password-protected links, and decrypt
+  encrypted shares.
+- Vault (`P:\Vault\`): transparent client-side encryption (AES-256-GCM chunks,
+  AES-256-SIV file names, Argon2id, DPAPI auto-unlock); the server
+  only stores ciphertext.
+- Encrypted sharing: share vault items with an independent share password
+  (separate from the AnyShare link password); recipients decrypt via the
+  PanshFS link downloader.
 
 ## Download
 
@@ -130,6 +139,45 @@ python pansh_share.py "P:\file.zip" --realname --to department:<id> --days 30
 python pansh_share.py --delete <link_id>
 ```
 
+## Link downloader
+
+Tray -> **解析分享链接…** (or `PanshFS.exe --link-dl "<url>"`):
+
+- Accepts `https://yunpan.tongji.edu.cn/link/<id>` links (file or folder).
+- Password-protected links prompt for the AnyShare access password.
+- Downloads stream to `.part` files and resume with HTTP Range; works for
+  files larger than 5 GiB (the 5 GiB limit only applies to single-request
+  uploads).
+- Encrypted shares prompt for the separate **加密分享密码**.
+
+## Encrypted vault
+
+1. Tray -> **保险库…** -> initialize a password. The recovery key is shown
+   once; store it offline.
+2. Files and folders under `P:\Vault\` are encrypted on this machine before
+   upload; the server sees ciphertext names (`*.pfs`) and ciphertext content.
+3. Unlock is automatic on this device via Windows DPAPI; **锁定** removes the
+   local DPAPI cache. Use the recovery key to reset a forgotten password.
+4. Encrypted sharing: right-click an item inside `P:\Vault\` -> **PanshFS 分享…**
+   -> set an independent **加密分享密码** (≥ 8 chars). The link title is generic
+   (`加密分享`). The recipient opens the link with the PanshFS link downloader
+   and enters the share password to decrypt.
+   - Folder shares write an encrypted `.panshfs-share.json` manifest in the folder.
+   - Single-file shares add a share slot to the file header and re-upload that
+     file (the dialog warns about large files; prefer folder shares for them).
+
+Security notes:
+
+- The encryption share password must NOT be the AnyShare link access password:
+  AnyShare knows the link password, which would let the server decrypt. The
+  dialog keeps them as two separate fields.
+- Metadata (ciphertext sizes, file count, timestamps, directory structure) is
+  still visible to the server. Losing both the vault password and the recovery
+  key makes the data unrecoverable. DPAPI protects against offline disk access
+  or other Windows users, not against malware in the same user session.
+- The local cache/temp directories (`%LOCALAPPDATA%\PanshFS\data`) still hold
+  plaintext while files are open.
+
 ## Troubleshooting
 
 - **WinFsp not found**: install WinFsp 2.2+ and reboot if needed.
@@ -149,11 +197,17 @@ pansh_paths.py      data/log paths, mount point, stop event
 pansh_auth.py       in-process Tongji login/refresh (app-owned credentials)
 pansh_api.py        Pansh API client + auth refresh
 pansh_share.py      share-link API layer + CLI
-panshfs.py          WinFsp filesystem (P:)
+pansh_link.py       share-link resolver + Range downloader
+pansh_crypt.py      vault encryption format (AES-GCM/AES-SIV/Argon2id/DPAPI)
+pansh_vault.py      vault lifecycle (init/unlock/change password)
+pansh_share_crypt.py encrypted-share manifest + share slot helpers
+panshfs.py          WinFsp filesystem (P:, vault path mapping)
 panshfs_tray.py     system tray
 login_dialog.py     first-run GUI login
 share_dialog.py     standalone share dialog
-panshfs_main.py     single entrypoint (--fs/--tray/--share/--login/--stop)
+link_download_dialog.py  share-link downloader dialog
+vault_dialog.py     vault manager dialog
+panshfs_main.py     single entrypoint (--fs/--tray/--share/--link-dl/--vault/--login/--stop)
 PanshFS.spec        PyInstaller onedir spec
 installer.iss       Inno Setup installer (online/offline)
 build.ps1           build the frozen app and both installers

@@ -9,6 +9,9 @@ def main(argv=None) -> int:
     parser.add_argument("--tray", action="store_true", help="run the system tray")
     parser.add_argument("--share", nargs="?", const="", default=None,
                         help="open the share dialog (optional path)")
+    parser.add_argument("--link-dl", nargs="?", const="", default=None,
+                        help="open the share-link downloader (optional URL)")
+    parser.add_argument("--vault", action="store_true", help="open the vault manager dialog")
     parser.add_argument("--login", action="store_true", help="open the login dialog")
     parser.add_argument("--stop", action="store_true", help="ask the filesystem to stop")
     parser.add_argument("--shutdown", action="store_true", help="alias for --stop")
@@ -22,6 +25,16 @@ def main(argv=None) -> int:
     if args.share is not None:
         from share_dialog import main as run
         run([args.share, "--source", args.source or "explorer"])
+        return 0
+
+    if args.link_dl is not None:
+        from link_download_dialog import main as run
+        run([args.link_dl] if args.link_dl else [])
+        return 0
+
+    if args.vault:
+        from vault_dialog import main as run
+        run([])
         return 0
 
     if args.login:

@@ -23,6 +23,16 @@ AUTH_DIR = DATA_DIR / "auth"
 STOP_EVENT_NAME = r"Local\PanshFS_Stop"
 
 
+def _download_dir() -> Path:
+    override = os.environ.get("PANSHFS_DOWNLOAD_DIR")
+    if override:
+        return Path(override)
+    return Path.home() / "Downloads" / APP_NAME
+
+
+DOWNLOAD_DIR = _download_dir()
+
+
 def get_mount() -> str:
     value = os.environ.get("PANSHFS_MOUNT", "P:").strip()
     return value or "P:"

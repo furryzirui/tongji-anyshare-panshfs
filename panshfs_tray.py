@@ -135,6 +135,32 @@ def share_link(icon=None, item=None) -> None:
             icon.notify(f"无法打开分享窗口：{exc}", "PanshFS")
 
 
+def link_download(icon=None, item=None) -> None:
+    try:
+        subprocess.Popen(
+            pansh_paths.launch_args("--link-dl"),
+            cwd=str(DATA_DIR),
+            creationflags=_flags(),
+        )
+    except Exception as exc:  # noqa: BLE001
+        LOG.exception("link download dialog launch failed")
+        if icon:
+            icon.notify(f"无法打开下载窗口：{exc}", "PanshFS")
+
+
+def open_vault(icon=None, item=None) -> None:
+    try:
+        subprocess.Popen(
+            pansh_paths.launch_args("--vault"),
+            cwd=str(DATA_DIR),
+            creationflags=_flags(),
+        )
+    except Exception as exc:  # noqa: BLE001
+        LOG.exception("vault dialog launch failed")
+        if icon:
+            icon.notify(f"无法打开保险库窗口：{exc}", "PanshFS")
+
+
 def login(icon=None, item=None) -> None:
     threading.Thread(target=_login_then_start, args=(icon,), daemon=True).start()
 
@@ -184,6 +210,8 @@ def main() -> None:
         pystray.MenuItem("打开 P:", open_drive),
         pystray.MenuItem("打开网页版", open_web),
         pystray.MenuItem("分享…", share_link),
+        pystray.MenuItem("解析分享链接…", link_download),
+        pystray.MenuItem("保险库…", open_vault),
         pystray.MenuItem("登录…", login),
         pystray.MenuItem("退出登录", logout),
         pystray.MenuItem("打开日志", open_logs),

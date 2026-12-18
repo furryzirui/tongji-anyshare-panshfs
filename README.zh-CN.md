@@ -61,6 +61,9 @@ WinFsp 内核驱动  ->  PanshFS（Python，用户态）
 - `P:\` 文件和文件夹的资源管理器右键菜单（经典“显示更多选项”）。
 - 返回链接前会先校验；`202` 表示审批已提交。
 - `P:` 总容量/剩余按 AnyShare 配额接口显示（例如 100 GiB）。
+- 托盘分享链接下载器：粘贴 AnyShare 链接，列出文件/文件夹、HTTP Range 断点续传、支持带访问密码的链接、自动解密加密分享。
+- 保险库（`P:\Vault\`）：客户端透明加密（AES-256-GCM 分块、AES-256-SIV 文件名、Argon2id、DPAPI 自动解锁）；服务端只存密文。
+- 加密分享：用独立的加密分享密码（与 AnyShare 链接访问密码分开）分享保险库里的文件/文件夹，接收端用 PanshFS 下载器解密。
 
 ## 下载
 
@@ -122,6 +125,30 @@ python pansh_share.py "P:\file.zip" --realname --to department:<id> --days 30
 python pansh_share.py --delete <link_id>
 ```
 
+## 链接下载器
+
+托盘 → **解析分享链接…**（或 `PanshFS.exe --link-dl "<url>"`）：
+
+- 支持 `https://yunpan.tongji.edu.cn/link/<id>` 链接（文件或文件夹）。
+- 带访问密码的链接会提示输入 AnyShare 访问密码。
+- 流式写入 `.part`，用 HTTP Range 断点续传；支持超过 5 GiB 的文件（5 GiB 限制只在上传单请求路径）。
+- 加密分享会提示输入独立的 **加密分享密码**。
+
+## 加密保险库
+
+1. 托盘 → **保险库…** → 设置口令完成初始化。恢复密钥只显示一次，请离线保存。
+2. `P:\Vault\` 下的文件和文件夹在本机加密后再上传；服务端看到的是密文文件名（`*.pfs`）和密文内容。
+3. 本机通过 Windows DPAPI 自动解锁；**锁定** 会删除本机 DPAPI 缓存。忘记口令可用恢复密钥重置。
+4. 加密分享：在 `P:\Vault\` 内右键文件/文件夹 → **PanshFS 分享…** → 设置独立的 **加密分享密码**（至少 8 位）。链接标题使用通用名（`加密分享`）。接收端用 PanshFS 链接下载器打开链接并输入加密分享密码即可解密。
+   - 文件夹分享会在该目录写入加密清单 `.panshfs-share.json`。
+   - 单文件分享会在文件头写入分享槽并重新上传该文件（大文件会提示；建议大文件用文件夹分享）。
+
+安全说明：
+
+- 加密分享密码 **不能** 用 AnyShare 链接访问密码：AnyShare 服务端知道链接密码，那样服务端就能解密。分享窗里两个密码是分开的字段。
+- 服务端仍能看到元数据（密文大小、文件数量、时间戳、目录结构）。口令和恢复密钥都丢失则数据无法恢复。DPAPI 只防离线拷盘/其他 Windows 用户，不防同一用户会话里的恶意程序。
+- 本机缓存/临时目录（`%LOCALAPPDATA%\PanshFS\data`）在文件打开期间仍会存放明文。
+
 ## 故障排查
 
 - **找不到 WinFsp**：安装 WinFsp 2.2+，必要时重启。
@@ -137,11 +164,17 @@ pansh_paths.py      数据/日志路径、挂载点、停止事件
 pansh_auth.py       进程内同济登录/续期（应用自有凭据）
 pansh_api.py        Pansh API 客户端 + 认证续期
 pansh_share.py      分享链接 API 层 + CLI
-panshfs.py          WinFsp 文件系统（P:）
+pansh_link.py       分享链接解析 + Range 下载器
+pansh_crypt.py      保险库加密格式（AES-GCM/AES-SIV/Argon2id/DPAPI）
+pansh_vault.py      保险库生命周期（初始化/解锁/改口令）
+pansh_share_crypt.py 加密分享清单 + 分享槽
+panshfs.py          WinFsp 文件系统（P:，含保险库路径映射）
 panshfs_tray.py     系统托盘
 login_dialog.py     首次运行 GUI 登录
 share_dialog.py     独立分享窗
-panshfs_main.py     单入口（--fs/--tray/--share/--login/--stop）
+link_download_dialog.py  分享链接下载器窗口
+vault_dialog.py     保险库管理窗口
+panshfs_main.py     单入口（--fs/--tray/--share/--link-dl/--vault/--login/--stop）
 PanshFS.spec        PyInstaller onedir 配置
 installer.iss       Inno Setup 安装器（在线/离线）
 build.ps1           构建冻结版和两个安装包

@@ -305,13 +305,14 @@ def _raise_api(resp: httpx.Response, prefix: str) -> None:
     raise ShareError(f"{prefix}：{cause}", code=data.get("code"), status=resp.status_code)
 
 
-def create_anonymous(path: str, *, preview=True, download=True, upload=False,
+def create_anonymous(path: str = "", *, preview=True, download=True, upload=False,
                      days: int | None = 7, permanent=False, when: dt.datetime | None = None,
                      password: str = "", title: str | None = None, limited_times: int = -1,
                      verify: bool = True, verify_timeout: float = 60,
-                     api: PanshAPI | None = None) -> ShareLink:
+                     api: PanshAPI | None = None, target: Target | None = None) -> ShareLink:
     api = api or PanshAPI()
-    target = resolve_target(path, api=api)
+    if target is None:
+        target = resolve_target(path, api=api)
     allow = anonymous_allow(preview=preview, download=download, upload=upload)
     if not allow:
         raise ShareError("至少选择一项权限")

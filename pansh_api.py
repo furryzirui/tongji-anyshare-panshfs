@@ -24,6 +24,43 @@ class ApiError(Exception):
     pass
 
 
+class _FileSlice:
+    """File-like reader for streaming a byte range without loading it into memory."""
+
+    def __init__(self, path: str, offset: int, length: int):
+        self._fh = open(path, "rb")
+        self._fh.seek(offset)
+        self._left = length
+
+    def read(self, n: int = -1) -> bytes:
+        if self._left <= 0:
+            return b""
+        if n is None or n < 0 or n > self._left:
+            n = self._left
+        data = self._fh.read(n)
+        self._left -= len(data)
+        return data
+
+    def __iter__(self):
+        while True:
+            chunk = self.read(1 << 20)
+            if not chunk:
+                break
+            yield chunk
+
+    def close(self) -> None:
+        try:
+            self._fh.close()
+        except OSError:
+            pass
+
+    def __enter__(self) -> "_FileSlice":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
 class PanshAPI:
     def __init__(self, logger=None):
         self.log = logger or (lambda *args, **kwargs: None)
@@ -244,10 +281,9 @@ class PanshAPI:
             headers = self._headers(entry)
             offset = (index - 1) * PART_SIZE
             length = min(PART_SIZE, size - offset)
-            with open(local_path, "rb") as fh:
-                fh.seek(offset)
-                data = fh.read(length)
-            resp = self._http.request(method, url, headers=headers, content=data, timeout=None)
+            headers["Content-Length"] = str(length)
+            with _FileSlice(local_path, offset, length) as reader:
+                resp = self._http.request(method, url, headers=headers, content=reader, timeout=None)
             resp.raise_for_status()
             return index, resp.headers.get("etag", ""), length
 

@@ -12,7 +12,7 @@
   #define SetupName "PanshFS-Setup-Online"
 #endif
 
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 #define WinFspUrl "https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi"
 #define WinFspSha "36CE01F9EEDBBE6842B7FB4BEDC79D7D4F71983E8ACEB6877B46A07B331C7E19"
 
@@ -40,7 +40,7 @@ CloseApplications=yes
 RestartApplications=no
 LicenseFile=LICENSE
 InfoBeforeFile=THIRD-PARTY-NOTICES.md
-VersionInfoVersion=0.1.0.0
+VersionInfoVersion=0.2.0.0
 
 [Languages]
 Name: "chinesesimplified"; MessagesFile: "installer-languages\ChineseSimplified.isl"
