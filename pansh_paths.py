@@ -22,7 +22,6 @@ CACHE_DIR = DATA_DIR / "cache"
 TMP_DIR = DATA_DIR / "tmp"
 LOG_DIR = DATA_DIR / "logs"
 AUTH_DIR = DATA_DIR / "auth"
-STOP_EVENT_NAME = r"Local\PanshFS_Stop"
 
 
 def _download_dir() -> Path:
@@ -41,6 +40,7 @@ def get_mount() -> str:
 
 
 MOUNT = get_mount()
+STOP_EVENT_NAME = rf"Local\PanshFS_Stop_{MOUNT[0].upper()}"
 REMOTE_CHANGE_FILE = DATA_DIR / "remote-change"
 
 
@@ -69,9 +69,12 @@ def refresh_explorer(path: str | None = None, *, remote_change=False) -> None:
     shell.SHChangeNotify(0x00001000, 0x0005, ctypes.c_wchar_p(parent), None)  # UPDATEDIR
 
 
+def mount_marker_name() -> str:
+    return rf"Local\PanshFS_Mount_{MOUNT[0].upper()}"
+
+
 def mount_marker():
-    name = rf"Local\PanshFS_Mount_{MOUNT[0].upper()}"
-    return _make_mutex(name)
+    return _make_mutex(mount_marker_name())
 
 
 def _make_mutex(name: str):

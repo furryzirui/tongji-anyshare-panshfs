@@ -9,7 +9,7 @@ import pansh_crypt as crypto
 import pansh_paths as paths
 from pansh_api import PanshAPI
 from pansh_content import CipherMatch, match_saved_keys, read_remote_range
-from pansh_keys import MASTER, KeyState, KeyStore
+from pansh_keys import KeyState, KeyStore
 from pansh_manifests import FolderShares
 
 
@@ -51,13 +51,21 @@ class FileProtection:
     match: CipherMatch | None = None
 
 
-def inspect_file(api: PanshAPI, client: httpx.Client, item: CloudItem, state: KeyState,
-                 shares: FolderShares) -> FileProtection:
+def read_file_prefix(api: PanshAPI, client: httpx.Client, item: CloudItem) -> bytes:
     if item.size < crypto.HEADER_SIZE:
-        return FileProtection(False)
+        return b""
     data = read_remote_range(client, api.download_url(item.docid), 0, crypto.HEADER_SIZE, timeout=10)
     if len(data) != crypto.HEADER_SIZE:
         raise crypto.CorruptData("远程文件头未完整读取，请重试")
+    return data
+
+
+def inspect_file(api: PanshAPI, client: httpx.Client, item: CloudItem, state: KeyState,
+                 shares: FolderShares) -> FileProtection:
+    return inspect_prefix(item, read_file_prefix(api, client, item), state, shares)
+
+
+def inspect_prefix(item: CloudItem, data: bytes, state: KeyState, shares: FolderShares) -> FileProtection:
     if not crypto.is_ciphertext(data, item.size):
         return FileProtection(False)
     authenticated = match_saved_keys(data, item.size, state)
@@ -95,14 +103,14 @@ def transform_file(path: str, expected: CloudItem, *, key_id: str | None) -> Non
                 raise crypto.CryptError("文件已修改，请重新打开此操作")
             state = store.snapshot()
             protected = inspect_file(api, client, item, state, FolderShares(api, client))
-            key = next((key for key in state.keys if key.id == key_id and key.kind == MASTER), None)
+            key = next((key for key in state.keys if key.id == key_id), None)
             if key_id is not None and key is None:
                 raise crypto.CryptError("上传密钥已移除，请重新选择")
             if key is None and not protected.ciphertext:
                 raise crypto.CryptError("此文件已是明文")
             if protected.ciphertext and protected.match is None:
                 raise crypto.CryptError("没有能解密此文件的密钥，请先在加密设置中导入")
-            if key is not None and protected.match and protected.match.master_key == key.secret:
+            if key is not None and protected.match and protected.match.owns_header and protected.match.key.id == key.id:
                 raise crypto.CryptError("文件已经使用该密钥")
             with TemporaryDirectory(prefix="transform-", dir=paths.TMP_DIR) as temp:
                 stored, plaintext, output = (Path(temp) / name for name in ("stored", "plaintext", "output"))
@@ -112,7 +120,7 @@ def transform_file(path: str, expected: CloudItem, *, key_id: str | None) -> Non
                 else:
                     plaintext = stored
                 if key is not None:
-                    crypto.encrypt_file(plaintext, output, key.secret)
+                    crypto.encrypt_file(plaintext, output, key.encryption_key)
                 else:
                     output = plaintext
                 require_current(api, item)

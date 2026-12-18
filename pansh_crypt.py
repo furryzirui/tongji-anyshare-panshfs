@@ -27,6 +27,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 MAGIC = b"PFSENC02"
 VERSION = 2
+PASSPHRASE_HEADER = 0x01
 CHUNK_SIZE = 65536
 NONCE_SIZE = 12
 TAG_SIZE = 16
@@ -42,6 +43,7 @@ SHARE_MANIFEST_AAD = b"panshfs-share-v1"
 HKDF_HEADER_INFO = b"panshfs-v1 header"
 
 DEFAULT_KDF = {"name": "argon2id", "time_cost": 3, "memory_cost": 65536, "parallelism": 1}
+EncryptionKey = bytes | str
 
 
 class CryptError(RuntimeError):
@@ -78,6 +80,16 @@ class FileHeader:
 def derive_header_key(mk: bytes) -> bytes:
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
                 info=HKDF_HEADER_INFO).derive(mk)
+
+
+def _header_key(secret: EncryptionKey, file_id: bytes, flags: int) -> bytes:
+    if flags & ~PASSPHRASE_HEADER:
+        raise CorruptData("不支持的加密文件头标记")
+    if (flags == PASSPHRASE_HEADER) != isinstance(secret, str):
+        raise WrongPassword("文件头密钥不匹配")
+    if isinstance(secret, str):
+        secret = kdf_derive(secret, file_id)
+    return derive_header_key(secret)
 
 
 def _b64(data: bytes) -> str:
@@ -120,14 +132,15 @@ def _header_prefix(chunk_size: int, file_id: bytes, header_nonce: bytes,
     return MAGIC + bytes([version, flags]) + struct.pack(">I", chunk_size) + file_id + header_nonce
 
 
-def build_header(mk: bytes, content_key: bytes, plaintext_size: int, total_chunks: int,
+def build_header(mk: EncryptionKey, content_key: bytes, plaintext_size: int, total_chunks: int,
                  chunk_size: int = CHUNK_SIZE, *, file_id: bytes | None = None,
                  header_nonce: bytes | None = None, share_slot: bytes | None = None) -> bytes:
     file_id = file_id or secrets.token_bytes(16)
     header_nonce = header_nonce or secrets.token_bytes(NONCE_SIZE)
-    prefix = _header_prefix(chunk_size, file_id, header_nonce)
+    flags = PASSPHRASE_HEADER if isinstance(mk, str) else 0
+    prefix = _header_prefix(chunk_size, file_id, header_nonce, flags=flags)
     payload = content_key + struct.pack(">QQ", plaintext_size, total_chunks)
-    ct = AESGCM(derive_header_key(mk)).encrypt(header_nonce, payload, prefix)
+    ct = AESGCM(_header_key(mk, file_id, flags)).encrypt(header_nonce, payload, prefix)
     slot = share_slot if share_slot is not None else bytes(SHARE_SLOT_SIZE)
     if len(slot) != SHARE_SLOT_SIZE:
         raise CryptError("分享槽长度不正确")
@@ -147,7 +160,16 @@ def _parse_share_fields(header: bytes) -> tuple[bytes, dict, bytes, bytes]:
     return salt, kdf, nonce, ct
 
 
-def parse_header(header: bytes, mk: bytes) -> FileHeader:
+def has_share_slot(header: bytes) -> bool:
+    try:
+        parse_base_prefix(header)
+        salt, _, _, ciphertext = _parse_share_fields(header)
+    except CryptError:
+        return False
+    return any(salt) and any(ciphertext)
+
+
+def parse_header(header: bytes, mk: EncryptionKey) -> FileHeader:
     if len(header) < HEADER_SIZE:
         raise CorruptData("文件头不完整")
     if header[:8] != MAGIC:
@@ -162,7 +184,7 @@ def parse_header(header: bytes, mk: bytes) -> FileHeader:
     header_nonce = header[30:42]
     body = header[42:HEADER_BASE_SIZE]
     try:
-        payload = AESGCM(derive_header_key(mk)).decrypt(header_nonce, body, header[:42])
+        payload = AESGCM(_header_key(mk, file_id, header[9])).decrypt(header_nonce, body, header[:42])
     except InvalidTag as exc:
         raise WrongPassword("文件头认证失败（密钥不匹配或文件被篡改）") from exc
     if len(payload) != HEADER_PAYLOAD_SIZE:
@@ -293,9 +315,9 @@ def decrypt_chunks_slice(header: FileHeader, cipher_blob: bytes, first: int, las
     return data[start_in:end_in]
 
 
-def encrypt_file(src: str | Path, dst: str | Path, mk: bytes,
-                 chunk_size: int = CHUNK_SIZE, *, share_password: str = "", share_name: str = "") -> tuple[int, int]:
-    """Encrypt src -> dst with a fresh file key. Returns (plaintext_size, ciphertext_size)."""
+def encrypt_file(src: str | Path, dst: str | Path, mk: EncryptionKey, chunk_size: int = CHUNK_SIZE,
+                 *, share_password: str = "", share_name: str = "") -> FileHeader:
+    """Encrypt src -> dst with a fresh file key and return its authenticated metadata."""
     src = Path(src)
     dst = Path(dst)
     size = src.stat().st_size
@@ -305,27 +327,27 @@ def encrypt_file(src: str | Path, dst: str | Path, mk: bytes,
     header_nonce = secrets.token_bytes(NONCE_SIZE)
     slot = None
     if share_password:
-        prefix = _header_prefix(chunk_size, file_id, header_nonce)
+        flags = PASSPHRASE_HEADER if isinstance(mk, str) else 0
+        prefix = _header_prefix(chunk_size, file_id, header_nonce, flags=flags)
         slot = build_share_slot(prefix, content_key, size, total_chunks, share_name, share_password)
     header = build_header(mk, content_key, size, total_chunks, chunk_size, file_id=file_id,
                           header_nonce=header_nonce, share_slot=slot)
-    written = 0
     with open(src, "rb") as fin, open(dst, "wb") as fout:
         fout.write(header)
-        written += len(header)
         for index in range(total_chunks):
             plain = fin.read(chunk_size)
             if len(plain) != min(chunk_size, size - index * chunk_size):
                 raise CryptError("加密期间文件大小发生变化")
-            record = encrypt_chunk(content_key, header_nonce, index, total_chunks, plain)
-            fout.write(record)
-            written += len(record)
+            fout.write(encrypt_chunk(content_key, header_nonce, index, total_chunks, plain))
         fout.flush()
         os.fsync(fout.fileno())
-    return size, written
+    salt, kdf, nonce, ciphertext = _parse_share_fields(header)
+    return FileHeader(VERSION, chunk_size, file_id, header_nonce, content_key, size, total_chunks,
+                      has_share=bool(share_password), share_salt=salt, share_kdf=kdf if share_password else None,
+                      share_nonce=nonce, share_ct=ciphertext)
 
 
-def decrypt_file(src: str | Path, dst: str | Path, mk: bytes) -> int:
+def decrypt_file(src: str | Path, dst: str | Path, mk: EncryptionKey) -> int:
     """Decrypt a full ciphertext file. Returns plaintext size."""
     src = Path(src)
     dst = Path(dst)
@@ -391,7 +413,7 @@ def build_share_slot(base_prefix: bytes, content_key: bytes, plaintext_size: int
     return slot
 
 
-def patch_share_slot(src: str | Path, dst: str | Path, mk: bytes,
+def patch_share_slot(src: str | Path, dst: str | Path, mk: EncryptionKey,
                      share_password: str, plaintext_name: str, *,
                      kdf: dict | None = None) -> None:
     with open(src, "rb") as handle:

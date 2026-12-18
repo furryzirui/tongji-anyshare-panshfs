@@ -9,13 +9,46 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pansh_crypt import CryptError, dpapi_protect, dpapi_unprotect
+from pansh_crypt import CryptError, EncryptionKey, dpapi_protect, dpapi_unprotect
 from pansh_paths import DATA_DIR
 
 MASTER = "master"
 SHARE_PASSWORD = "share_password"
 KEY_PREFIX = "PFSKEY1:"
-SHARE_LINE = re.compile(r"^加密分享密码[：:][ \t]*([^\r\n]+)\r?$", re.MULTILINE)
+SHARE_LINE = re.compile(r"^加密分享(?:密码|密钥)[：:][ \t]*([^\r\n]+)\r?$", re.MULTILINE)
+
+
+def _native_text(secret: bytes) -> str:
+    return KEY_PREFIX + base64.urlsafe_b64encode(secret).decode("ascii").rstrip("=")
+
+
+def random_key_text() -> str:
+    return _native_text(secrets.token_bytes(32))
+
+
+def validate_key_text(text: str) -> None:
+    if (not 8 <= len(text) <= 1024 or len(text.splitlines()) != 1 or "\x00" in text
+            or text.lower().startswith(("https://", "http://"))):
+        raise CryptError("请输入至少 8 个字符的密钥，或粘贴包含加密分享密钥的完整分享信息")
+
+
+def decode_key_text(text: str) -> EncryptionKey:
+    validate_key_text(text)
+    if not text.startswith(KEY_PREFIX):
+        return text
+    value = text.removeprefix(KEY_PREFIX)
+    try:
+        secret = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise CryptError("密钥格式无效") from exc
+    if len(secret) != 32:
+        raise CryptError("密钥长度无效")
+    return secret
+
+
+def normalize_key_text(text: str) -> str:
+    value = decode_key_text(text)
+    return _native_text(value) if isinstance(value, bytes) else value
 
 
 @dataclass(frozen=True)
@@ -25,10 +58,26 @@ class Key:
     kind: str
     secret: bytes = field(repr=False)
 
+    @property
+    def encryption_key(self) -> EncryptionKey:
+        return self.secret if self.kind == MASTER else self.secret.decode("utf-8")
+
     def export_text(self) -> str:
-        if self.kind == SHARE_PASSWORD:
-            return self.secret.decode("utf-8")
-        return KEY_PREFIX + base64.urlsafe_b64encode(self.secret).decode("ascii").rstrip("=")
+        return _native_text(self.secret) if self.kind == MASTER else self.secret.decode("utf-8")
+
+    def preview(self) -> str:
+        return preview_key_text(self.export_text())
+
+    def label(self) -> str:
+        return f"{self.name}  ·  {self.preview()}"
+
+
+def preview_key_text(text: str) -> str:
+    if text.startswith(KEY_PREFIX):
+        data = text.removeprefix(KEY_PREFIX)
+        return f"{KEY_PREFIX}{data[:4]}••••{data[-4:]}"
+    visible = 1 if len(text) < 12 else 2
+    return f"{text[:visible]}••••{text[-visible:]}"
 
 
 @dataclass(frozen=True)
@@ -39,7 +88,7 @@ class KeyState:
 
     @property
     def upload_key(self) -> Key | None:
-        return next((key for key in self.keys if key.id == self.upload_key_id and key.kind == MASTER), None)
+        return next((key for key in self.keys if key.id == self.upload_key_id), None)
 
 
 class KeyStore:
@@ -88,29 +137,17 @@ class KeyStore:
             return self._cached
 
     def generate(self, name: str) -> Key:
-        return self._add(name, MASTER, secrets.token_bytes(32))
+        return self.add(name, random_key_text())
 
-    def import_key(self, name: str, text: str) -> Key:
-        text = text.strip()
-        if not text.startswith(KEY_PREFIX):
-            raise CryptError("PanshFS 密钥应以 PFSKEY1: 开头")
-        value = text.removeprefix(KEY_PREFIX)
-        try:
-            secret = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
-        except (ValueError, binascii.Error) as exc:
-            raise CryptError("密钥格式无效") from exc
-        if len(secret) != 32:
-            raise CryptError("密钥长度无效")
-        return self._add(name, MASTER, secret)
-
-    def import_share(self, name: str, text: str) -> Key:
+    def add(self, name: str, text: str) -> Key:
         text = text.strip()
         match = SHARE_LINE.search(text)
-        password = match[1].strip() if match else text
-        if (not 8 <= len(password) <= 1024 or len(password.splitlines()) != 1
-                or password.startswith(("https://", "http://", KEY_PREFIX))):
-            raise CryptError("请输入加密分享密码，或粘贴包含「加密分享密码」的分享信息")
-        return self._add(name, SHARE_PASSWORD, password.encode("utf-8"))
+        if match:
+            text = match[1].strip()
+        secret = decode_key_text(text)
+        if isinstance(secret, str):
+            return self._add(name, SHARE_PASSWORD, secret.encode("utf-8"))
+        return self._add(name, MASTER, secret)
 
     def _add(self, name: str, kind: str, secret: bytes) -> Key:
         name = name.strip()
@@ -137,23 +174,14 @@ class KeyStore:
             self._db.execute("DELETE FROM keys WHERE id = ?", (key_id,))
             self._cached = None
 
-    def select_upload_key(self, key_id: str) -> None:
+    def set_upload(self, enabled: bool, key_id: str | None) -> None:
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if not self._db.execute("SELECT 1 FROM keys WHERE id = ? AND kind = ?",
-                                    (key_id, MASTER)).fetchone():
+            if key_id is not None and not self._db.execute("SELECT 1 FROM keys WHERE id = ?",
+                                                          (key_id,)).fetchone():
                 raise CryptError("上传密钥已移除，请重新选择")
-            self._db.execute("UPDATE upload_settings SET key_id = ? WHERE id = 1", (key_id,))
+            if enabled and key_id is None:
+                raise CryptError("请先选择上传密钥")
+            self._db.execute("UPDATE upload_settings SET key_id = ?, enabled = ? WHERE id = 1",
+                             (key_id, enabled))
             self._cached = None
-
-    def toggle_upload(self) -> bool:
-        with self._lock, self._db:
-            self._db.execute("BEGIN IMMEDIATE")
-            key_id, enabled = self._db.execute(
-                "SELECT key_id, enabled FROM upload_settings WHERE id = 1"
-            ).fetchone()
-            if not key_id:
-                raise CryptError("请先在「加密设置」中选择上传密钥")
-            self._db.execute("UPDATE upload_settings SET enabled = ? WHERE id = 1", (not enabled,))
-            self._cached = None
-            return not enabled

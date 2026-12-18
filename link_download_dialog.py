@@ -396,20 +396,20 @@ class LinkDownloadDialog:
                 root = roots[0]
                 if len(roots) == 1 and not root.is_dir:
                     header = psc.fetch_item_header(session, root)
-                    if psc.inspect_file_header(header):
+                    if pc.is_ciphertext(header, root.size):
                         encrypted_kind = "file"
                         if not crypto_pw:
                             self._put("parse_error", (gen, "这是加密分享，请输入加密分享密码后再次点击“解析”", False, True))
                             return
                         try:
-                            single_info = pc.parse_share_slot(header, crypto_pw)
+                            single_info, share_name = psc.shared_file_header(header, crypto_pw)
                         except pc.WrongPassword:
                             self._put("parse_error", (gen, "加密分享密码不正确", False, True))
                             return
-                        plain_name = single_info["name"] or root.display_name
+                        plain_name = share_name or root.display_name
                         disp = pl.LinkItem(
                             docid=root.docid, name=plain_name, is_dir=False,
-                            size=int(single_info["plaintext_size"]), rev=root.rev,
+                            size=single_info.plaintext_size, rev=root.rev,
                             modified=root.modified, rel_path=plain_name,
                         )
                         items = [disp]
@@ -713,7 +713,7 @@ class LinkDownloadDialog:
             try:
                 pl.download_file(session, cipher_item, temp_cipher, progress=on_prog, cancel=cancel)
                 if self._encrypted_kind == "file":
-                    pc.decrypt_file_with_share(temp_cipher, final, self._share_pw)
+                    psc.decrypt_single_file(temp_cipher, final, self._share_pw)
                 else:
                     entry = self._manifest_entries.get(rel)
                     if entry is None:

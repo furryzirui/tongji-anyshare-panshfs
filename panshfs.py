@@ -33,8 +33,9 @@ from winfspy.plumbing.win32_filetime import filetime_now
 
 from pansh_api import ApiError, AuthRequiredError, PanshAPI
 import pansh_crypt as pc
-from pansh_content import CipherMatch, encrypt_unless_ciphertext, file_share_password, match_saved_keys, read_remote_range
-from pansh_keys import KeyState, KeyStore
+from pansh_content import (CipherMatch, encrypt_unless_ciphertext, file_share_password, match_saved_keys,
+                           matching_share_password, read_remote_range)
+from pansh_keys import Key, KeyState, KeyStore
 from pansh_manifests import FolderShares, is_manifest
 from pansh_notify import notify_upload_failure
 from pansh_paths import (
@@ -101,7 +102,8 @@ class Ctx:
         self.remote_size = size
         self.parent_docid = parent_docid
         self.cipher_match: CipherMatch | None = None
-        self.upload_master: bytes | None = None
+        self.upload_key: Key | None = None
+        self.share_password: str | None = None
 
     def attributes(self) -> int:
         if self.is_dir:
@@ -367,6 +369,20 @@ class PanshFS(BaseFileSystemOperations):
         ctx.dirty = False
         return ctx
 
+    def _share_password_for_write(self, ctx: Ctx, key: Key) -> str:
+        match = ctx.cipher_match
+        if match is None or not match.header.has_share:
+            return ""
+        if ctx.share_password is None:
+            prefix = self._remote_range(ctx, 0, pc.HEADER_SIZE, timeout=10)
+            generated = file_share_password(key.encryption_key, ctx.docid)
+            secrets = (saved.export_text() for saved in self.keys.snapshot().keys)
+            ctx.share_password = matching_share_password(prefix, (generated, *secrets))
+            if ctx.share_password is None:
+                logging.warning("could not preserve the share slot of %s: its key is not saved", ctx.path)
+                raise NTStatusMediaWriteProtected()
+        return ctx.share_password
+
     def _upload(self, ctx: Ctx) -> None:
         with self._uploads:
             self._pending_uploads += 1
@@ -382,27 +398,28 @@ class PanshFS(BaseFileSystemOperations):
             self._uploads.wait_for(lambda: self._pending_uploads == 0)
 
     def _upload_file(self, ctx: Ctx) -> None:
-        master = ctx.cipher_match.master_key if ctx.cipher_match else ctx.upload_master
-        if ctx.ciphertext and master is None:
+        key = ctx.upload_key
+        if ctx.cipher_match and ctx.cipher_match.owns_header:
+            key = ctx.cipher_match.key
+        if ctx.ciphertext and (not ctx.cipher_match or not ctx.cipher_match.owns_header):
             raise NTStatusMediaWriteProtected()
         upload_path = ctx.local_path
         cipher_path = None
-        converted = False
         new_match = None
         try:
-            if master is not None:
+            if key is not None:
+                master = key.encryption_key
                 cipher_path = self._new_temp()
-                password = file_share_password(master, ctx.docid) if ctx.cipher_match and ctx.cipher_match.header.has_share else ""
-                if encrypt_unless_ciphertext(ctx.local_path, cipher_path, master, share_password=password,
-                                             share_name=ctx.display_name or ""):
+                password = self._share_password_for_write(ctx, key)
+                header = encrypt_unless_ciphertext(ctx.local_path, cipher_path, master,
+                                                   share_password=password, share_name=ctx.display_name or "")
+                if header is not None:
                     upload_path = cipher_path
-                    converted = True
+                    new_match = CipherMatch(header, key, owns_header=True)
             remote_size = os.path.getsize(upload_path)
             with open(upload_path, "rb") as handle:
                 prefix = handle.read(pc.HEADER_SIZE)
             ciphertext = pc.is_ciphertext(prefix, remote_size)
-            if converted:
-                new_match = CipherMatch(pc.parse_header(prefix, master), master)
             if ctx.is_new:
                 parent_docid = ctx.parent_docid
                 if not parent_docid:
@@ -509,7 +526,7 @@ class PanshFS(BaseFileSystemOperations):
             key = settings.upload_key
             if key is None:
                 raise NTStatusAccessDenied()
-            ctx.upload_master = key.secret
+            ctx.upload_key = key
 
     def close(self, file_context):
         if not file_context.dirty:

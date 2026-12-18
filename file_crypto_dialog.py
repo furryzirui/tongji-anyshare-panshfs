@@ -11,7 +11,7 @@ import pansh_paths as paths
 from pansh_api import AuthRequiredError, PanshAPI
 from pansh_crypt import CryptError
 from pansh_file_operations import inspect_file, resolve_item, transform_file
-from pansh_keys import MASTER, KeyStore
+from pansh_keys import KeyStore
 from pansh_manifests import FolderShares, is_manifest
 
 
@@ -37,9 +37,12 @@ class FileCryptoDialog:
         ttk.Label(body, text=path, wraplength=440).pack(fill="x")
         self.status = tk.StringVar()
         ttk.Label(body, textvariable=self.status, wraplength=440).pack(fill="x", pady=(8, 10))
-        self.combo = ttk.Combobox(body, state="readonly", width=34)
+        self.matched = tk.StringVar()
+        self.matched_label = ttk.Label(body, textvariable=self.matched, wraplength=440)
+        self.combo = ttk.Combobox(body, state="readonly", width=40)
         if not decrypt:
-            ttk.Label(body, text="目标密钥").pack(anchor="w")
+            self.target_label = ttk.Label(body, text="目标密钥")
+            self.target_label.pack(anchor="w")
             self.combo.pack(fill="x", pady=(4, 8))
         self.progress = ttk.Progressbar(body, mode="indeterminate")
         self.progress.pack(fill="x", pady=(0, 12))
@@ -59,6 +62,7 @@ class FileCryptoDialog:
         self.running = mutation
         self.action.configure(state="disabled")
         self.refresh.configure(state="disabled")
+        self.combo.configure(state="disabled")
         self.progress.start(12)
         self.status.set(description)
 
@@ -96,6 +100,8 @@ class FileCryptoDialog:
     def _refresh(self) -> None:
         if self.busy:
             return
+        self.matched.set("")
+        self.matched_label.pack_forget()
 
         def work():
             api = PanshAPI()
@@ -116,16 +122,20 @@ class FileCryptoDialog:
 
     def _ready(self, result) -> None:
         self.item, state, protected = result
-        self.keys = [key for key in state.keys if key.kind == MASTER]
-        self.combo.configure(values=[key.name for key in self.keys])
+        self.keys = list(state.keys)
+        self.combo.configure(values=[key.label() for key in self.keys],
+                             state="readonly" if self.keys else "disabled")
         if self.keys:
             self.combo.current(next((i for i, key in enumerate(self.keys) if key.id == state.upload_key_id), 0))
         else:
             self.combo.set("")
         if protected.ciphertext and not protected.match:
-            self.status.set("已加密 · 本机缺少解密密钥，请在加密设置中导入")
+            self.status.set("已锁定 · 请在加密设置中添加匹配的密钥")
             return
-        self.status.set("已加密" if protected.ciphertext else "明文")
+        self.status.set("已解锁 · 云端为密文" if protected.ciphertext else "明文")
+        if protected.match:
+            self.matched.set(f"匹配密钥：{protected.match.key.label()}")
+            self.matched_label.pack(fill="x", pady=(0, 8), before=self.target_label if not self.decrypt else self.progress)
         if self.decrypt and not protected.ciphertext:
             return
         if not self.decrypt:

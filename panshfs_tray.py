@@ -13,8 +13,6 @@ from PIL import Image, ImageDraw, ImageFont
 import pansh_auth
 import pansh_paths
 from pansh_api import PanshAPI
-from pansh_crypt import CryptError
-from pansh_keys import KeyStore
 from pansh_paths import CACHE_DIR, DATA_DIR, LOG_DIR, MOUNT
 
 os.environ.setdefault("PYTHONIOENCODING", "utf-8")
@@ -32,8 +30,7 @@ def _size_label(size: int) -> str:
 
 
 class TraySettings:
-    def __init__(self, keys: KeyStore):
-        self.keys = keys
+    def __init__(self):
         self.quota = "云盘空间 · 正在查询…"
         self.stop = threading.Event()
 
@@ -50,6 +47,13 @@ class TraySettings:
                     LOG.info("could not read upload status", exc_info=True)
             now = time.monotonic()
             signed_in = logged_in()
+            if signed_in != was_logged_in:
+                if signed_in and not _start_transition(_start_fs_process, icon):
+                    self.stop.wait(2)
+                    continue
+                if not signed_in and owns_mount() and not _start_transition(stop_fs, icon):
+                    self.stop.wait(2)
+                    continue
             if signed_in != was_logged_in or now >= next_fetch:
                 value = self._fetch_quota() if signed_in else "云盘空间 · 请登录"
                 if value != self.quota and not self.stop.is_set():
@@ -72,43 +76,43 @@ class TraySettings:
             LOG.info("quota unavailable", exc_info=True)
         return "云盘空间 · 暂不可用"
 
-    def encrypt_uploads(self, _item) -> bool:
-        try:
-            return self.keys.snapshot().encrypt_uploads
-        except Exception:
-            LOG.exception("cannot load upload settings")
-            return False
 
-    def toggle_encrypt_uploads(self, icon, _item) -> None:
-        try:
-            self.keys.toggle_upload()
-        except CryptError as exc:
-            icon.notify(str(exc), "PanshFS")
-            open_keys(icon)
-        except Exception:
-            LOG.exception("cannot change upload settings")
-            icon.notify("无法修改加密上传设置，请查看日志", "PanshFS")
-
-
-def mounted() -> bool:
+def drive_present() -> bool:
     drive = ord(MOUNT[0].upper()) - ord("A")
     return bool(ctypes.windll.kernel32.GetLogicalDrives() & (1 << drive))
+
+
+def owns_mount() -> bool:
+    kernel = ctypes.windll.kernel32
+    kernel.OpenMutexW.restype = ctypes.c_void_p
+    handle = kernel.OpenMutexW(0x00100000, False, ctypes.c_wchar_p(pansh_paths.mount_marker_name()))
+    if not handle:
+        return False
+    kernel.CloseHandle(ctypes.c_void_p(handle))
+    return True
 
 
 def _flags() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def _start_fs_process(icon=None) -> None:
+def _start_fs_process(icon=None) -> bool:
     global _proc
-    if mounted():
-        return
+    if not logged_in():
+        return False
+    if drive_present():
+        ours = owns_mount()
+        if not ours and icon:
+            icon.notify(f"{MOUNT} 已被其他设备占用", "PanshFS")
+        return ours
+    if owns_mount():
+        return False
     if _proc and _proc.poll() is None:
-        return
+        return False
     try:
         with open(LOG_DIR / "fs-console.log", "ab") as out:
             _proc = subprocess.Popen(
-                pansh_paths.launch_args("--fs"),
+                pansh_paths.launch_args("--fs", "--mount", MOUNT),
                 cwd=str(DATA_DIR),
                 creationflags=_flags(),
                 stdout=out,
@@ -118,30 +122,32 @@ def _start_fs_process(icon=None) -> None:
         LOG.exception("fs launch failed")
         if icon:
             icon.notify(f"无法启动文件系统：{exc}", "PanshFS")
-        return
+        return False
 
     for _ in range(120):
-        if mounted():
+        if owns_mount() and drive_present():
             break
         if _proc.poll() is not None:
             break
         time.sleep(0.25)
-    LOG.info("mount requested, mounted=%s", mounted())
+    mounted = owns_mount() and drive_present()
+    LOG.info("mount requested, mounted=%s", mounted)
     if icon:
         icon.notify(
-            f"{MOUNT} 已挂载" if mounted() else "挂载失败，请查看日志",
+            f"{MOUNT} 已挂载" if mounted else "挂载失败，请查看日志",
             "PanshFS",
         )
+    return mounted
 
 
-def _login_then_start(icon=None) -> None:
+def _login_then_start(icon=None) -> bool:
     try:
         pansh_auth.token()
     except Exception:
         try:
             with open(LOG_DIR / "login-console.log", "ab") as out:
                 proc = subprocess.Popen(
-                    pansh_paths.launch_args("--login"),
+                    pansh_paths.launch_args("--login", "--mount", MOUNT),
                     cwd=str(DATA_DIR),
                     creationflags=_flags(),
                     stdout=out,
@@ -156,13 +162,13 @@ def _login_then_start(icon=None) -> None:
             LOG.info("login not completed")
             if icon:
                 icon.notify(f"登录后才能挂载 {MOUNT}", "PanshFS")
-            return
-    _start_fs_process(icon)
+            return False
+    return _start_fs_process(icon)
 
 
-def _start_transition(action, icon=None) -> None:
+def _start_transition(action, icon=None) -> bool:
     if not _transition.acquire(blocking=False):
-        return
+        return False
 
     def run():
         try:
@@ -175,14 +181,13 @@ def _start_transition(action, icon=None) -> None:
             _transition.release()
 
     threading.Thread(target=run, daemon=True).start()
-
-
-def toggle_mount(icon=None, item=None) -> None:
-    _start_transition(stop_fs if mounted() else _login_then_start, icon)
+    return True
 
 
 def stop_fs(icon=None) -> bool:
     global _proc
+    if not owns_mount() and (_proc is None or _proc.poll() is not None):
+        return True
     pansh_paths.request_stop()
     if _proc and _proc.poll() is None:
         try:
@@ -192,19 +197,27 @@ def stop_fs(icon=None) -> bool:
                 icon.notify("正在等待文件系统退出，请稍后重试", "PanshFS")
             return False
     _proc = None
-    if mounted():
+    deadline = time.monotonic() + 30
+    while owns_mount() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if owns_mount():
         if icon:
             icon.notify(f"{MOUNT} 仍处于挂载状态", "PanshFS")
         return False
     LOG.info("unmounted")
-    if icon:
-        icon.notify(f"{MOUNT} 已卸载", "PanshFS")
     return True
 
 
 def open_drive(icon=None, item=None) -> None:
-    if mounted():
+    if owns_mount() and drive_present():
         os.startfile(MOUNT + "\\")
+        return
+
+    def login_and_open(current_icon):
+        if _login_then_start(current_icon):
+            os.startfile(MOUNT + "\\")
+
+    _start_transition(login_and_open, icon)
 
 
 def open_web(icon=None, item=None) -> None:
@@ -239,7 +252,7 @@ def toggle_login(icon=None, item=None) -> None:
 
 
 def logout(icon=None) -> None:
-    if not stop_fs():
+    if not stop_fs(icon):
         if icon:
             icon.notify("请在盘符卸载后再次退出登录", "PanshFS")
         return
@@ -302,14 +315,12 @@ def main() -> None:
         return
     pansh_paths.ensure_dirs()
     pansh_paths.configure_logging("tray")
-    settings = TraySettings(KeyStore())
+    settings = TraySettings()
     menu = pystray.Menu(
         pystray.MenuItem(lambda item: settings.quota, None, enabled=False),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem(lambda item: f"卸载 {MOUNT}" if mounted() else f"挂载 {MOUNT}", toggle_mount),
-        pystray.MenuItem(f"打开 {MOUNT}", open_drive, enabled=lambda item: mounted()),
+        pystray.MenuItem("打开云盘", open_drive),
         pystray.MenuItem("打开网页版", open_web),
-        pystray.MenuItem("加密上传", settings.toggle_encrypt_uploads, checked=settings.encrypt_uploads),
         pystray.MenuItem("加密设置…", open_keys),
         pystray.MenuItem(lambda item: "退出登录" if logged_in() else "登录…", toggle_login),
         pystray.MenuItem("打开日志", open_logs),
@@ -320,14 +331,12 @@ def main() -> None:
 
     def setup(current_icon):
         current_icon.visible = True
-        _start_transition(_login_then_start, current_icon)
         threading.Thread(target=settings.refresh_quota, args=(current_icon,), daemon=True).start()
 
     try:
         icon.run(setup=setup)
     finally:
         settings.stop.set()
-        settings.keys.close()
         if mutex:
             kernel.CloseHandle(ctypes.c_void_p(mutex))
 

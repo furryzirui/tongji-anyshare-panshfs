@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import secrets
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -12,9 +12,10 @@ import httpx
 import pansh_crypt as pc
 import pansh_paths as paths
 from pansh_api import PanshAPI
-from pansh_content import file_share_password, read_remote_range, saved_share_passwords
-from pansh_file_operations import CloudItem, download_file, inspect_file, require_current, resolve_item
-from pansh_keys import KeyStore
+from pansh_content import file_share_password, matching_share_password, read_remote_range
+from pansh_file_operations import (CloudItem, download_file, inspect_file, inspect_prefix,
+                                   read_file_prefix, require_current, resolve_item)
+from pansh_keys import Key, KeyState, KeyStore, decode_key_text
 from pansh_manifests import FolderShares, MANIFEST_PREFIX, MAX_MANIFEST_BYTES, is_manifest, manifest_entry
 
 
@@ -23,6 +24,9 @@ class ShareSource:
     item: CloudItem
     encrypted: bool
     unlocked: bool
+    keys: tuple[Key, ...] = ()
+    generated_key: str = field(default="", repr=False)
+    existing_key: str = field(default="", repr=False)
 
 
 def _walk(api: PanshAPI, folder: CloudItem, shares: FolderShares):
@@ -57,48 +61,44 @@ def share_source(api: PanshAPI, path: str) -> ShareSource:
             files = _walk(api, source, shares) if source.is_dir else ((source, source.name),)
             # Folder links can contain a mixture of encrypted and plaintext files.
             found = False
+            generated_key = existing_key = ""
             for item, _ in files:
-                protection = inspect_file(api, client, item, state, shares)
+                prefix = read_file_prefix(api, client, item)
+                protection = inspect_prefix(item, prefix, state, shares)
                 if protection.ciphertext:
                     found = True
                     if protection.match is None:
                         return ShareSource(source, True, False)
-            return ShareSource(source, found, True)
+                    if not source.is_dir:
+                        match = protection.match
+                        generated_key = file_share_password(match.master_key or match.header.content_key, item.docid)
+                        if pc.has_share_slot(prefix):
+                            existing_key = matching_share_password(
+                                prefix, (generated_key, *(key.export_text() for key in state.keys))
+                            ) or ""
+            return ShareSource(source, found, True, state.keys if found else (), generated_key, existing_key)
     finally:
         store.close()
 
 
-def _password_in_slot(prefix: bytes, passwords) -> str:
-    if not inspect_file_header(prefix):
-        return ""
-    for password in passwords:
-        try:
-            pc.parse_share_slot(prefix, password)
-        except pc.WrongPassword:
-            continue
-        except pc.CryptError:
-            break
-        return password
-    return ""
-
-
-def _share_file(api: PanshAPI, client: httpx.Client, item: CloudItem, state, shares: FolderShares) -> str:
+def _share_file(api: PanshAPI, client: httpx.Client, item: CloudItem, state: KeyState,
+                shares: FolderShares, password: str, *, replace_slot=False) -> str:
     with paths.cloud_write_lock(item.docid):
         require_current(api, item)
-        protection = inspect_file(api, client, item, state, shares)
+        prefix = read_file_prefix(api, client, item)
+        protection = inspect_prefix(item, prefix, state, shares)
         match = protection.match
         if match is None:
             raise pc.CryptError("缺少此文件的解密密钥，或者文件已修改")
+        # If the original ciphertext already opens with the selected key, it
+        # can be copied as a single file without installing a separate slot.
+        if match.owns_header and match.key.export_text() == password:
+            return password
         header = match.header
-        password = file_share_password(match.master_key or header.content_key, item.docid)
-        if header.has_share:
-            url = api.download_url(item.docid)
-            prefix = read_remote_range(client, url, 0, pc.HEADER_SIZE, timeout=10)
-            existing = _password_in_slot(prefix, (password, *saved_share_passwords(state)))
-            if existing:
-                return existing
-            if inspect_file_header(prefix):
-                raise pc.CryptError("此文件已有分享密码。请先导入原加密分享密码，再创建链接。")
+        if matching_share_password(prefix, (password,)):
+            return password
+        if pc.has_share_slot(prefix) and not replace_slot:
+            raise ExistingShareKey("此文件使用了另一把分享密钥。更换后，持旧分享密钥的人可能无法解锁从原链接转存的新副本。")
         paths.ensure_dirs()
         with tempfile.TemporaryDirectory(prefix="share-", dir=paths.TMP_DIR) as temp:
             src, dst = Path(temp) / "stored", Path(temp) / "shared"
@@ -109,7 +109,7 @@ def _share_file(api: PanshAPI, client: httpx.Client, item: CloudItem, state, sha
         return password
 
 
-def _share_folder(api: PanshAPI, client: httpx.Client, item: CloudItem, state,
+def _share_folder(api: PanshAPI, client: httpx.Client, item: CloudItem, state: KeyState,
                   shares: FolderShares, password: str) -> str:
     if not 8 <= len(password) <= 1024:
         raise pc.CryptError("加密分享密码须为 8–1024 个字符")
@@ -135,7 +135,12 @@ def _share_folder(api: PanshAPI, client: httpx.Client, item: CloudItem, state,
     return password
 
 
-def prepare_encrypted_share(api: PanshAPI, path: str, expected: CloudItem, folder_password: str) -> str:
+class ExistingShareKey(pc.CryptError):
+    pass
+
+
+def prepare_encrypted_share(api: PanshAPI, path: str, expected: CloudItem, password: str, *, replace_slot=False) -> CloudItem:
+    decode_key_text(password)
     item = resolve_item(api, path)
     if expected != item:
         raise pc.CryptError("文件已经修改，请重新选择分享目标")
@@ -144,27 +149,31 @@ def prepare_encrypted_share(api: PanshAPI, path: str, expected: CloudItem, folde
         with httpx.Client(follow_redirects=True) as client:
             shares = FolderShares(api, client)
             if item.is_dir:
-                password = _share_folder(api, client, item, store.snapshot(), shares, folder_password)
+                _share_folder(api, client, item, store.snapshot(), shares, password)
             else:
-                password = _share_file(api, client, item, store.snapshot(), shares)
+                _share_file(api, client, item, store.snapshot(), shares, password, replace_slot=replace_slot)
         paths.refresh_explorer(path, remote_change=True)
-        return password
+        return resolve_item(api, path) if not item.is_dir else item
     finally:
         store.close()
 
 
 # ---------- receiver side ----------
 
-def inspect_file_header(header_bytes: bytes) -> bool:
-    """True if the header carries an encrypted-share slot."""
-    if len(header_bytes) < pc.HEADER_SIZE or header_bytes[:8] != pc.MAGIC:
-        return False
+def shared_file_header(header: bytes, text: str) -> tuple[pc.FileHeader, str]:
+    """Open a single-file link using either its file key or a share slot."""
     try:
-        pc.parse_base_prefix(header_bytes)
-        salt, _kdf, _nonce, ct = pc._parse_share_fields(header_bytes)
-    except Exception:
-        return False
-    return any(salt) and any(ct)
+        key = decode_key_text(text)
+    except pc.CryptError as exc:
+        raise pc.WrongPassword("加密分享密钥格式不正确") from exc
+    try:
+        return pc.parse_header(header, key), ""
+    except pc.WrongPassword:
+        if not pc.has_share_slot(header):
+            raise
+    info = pc.parse_share_slot(header, text)
+    name = info.pop("name")
+    return pc.FileHeader(pc.VERSION, **info, has_share=True), name
 
 
 def fetch_item_header(session, item) -> bytes:
@@ -206,6 +215,7 @@ def decrypt_downloaded_file(cipher_path: str | Path, dest_path: str | Path,
     return pc.decrypt_file_with_params(cipher_path, dest_path, **entry_params(entry))
 
 
-def decrypt_single_file(cipher_path: str | Path, dest_path: str | Path,
-                        share_password: str) -> tuple[int, str]:
-    return pc.decrypt_file_with_share(cipher_path, dest_path, share_password)
+def decrypt_single_file(cipher_path: str | Path, dest_path: str | Path, share_key: str) -> None:
+    with open(cipher_path, "rb") as handle:
+        header, _ = shared_file_header(handle.read(pc.HEADER_SIZE), share_key)
+    pc.decrypt_file_using_header(cipher_path, dest_path, header)

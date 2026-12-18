@@ -54,17 +54,17 @@ Tongji AnyShare (yunpan.tongji.edu.cn)
 
 ## Local preview
 
-- The tray shows the used and total personal AnyShare quota. One item toggles mounting and another handles signing in or out.
-- Open **加密设置** (Encryption settings) to add, import, or delete keys and choose the upload key. Turn on **加密上传** (Encrypt uploads) in the tray to encrypt new and copied files before upload. Existing PanshFS ciphertext is uploaded byte for byte.
+- The tray shows the used and total personal AnyShare quota. Signing in mounts the drive and signing out unmounts it. **打开云盘** opens the drive.
+- In **加密设置** (Encryption settings), use **添加密钥** (Add key) to paste a key or full share message or generate a key. The list shows masked previews. Select an upload key and enable **新增文件自动加密** to encrypt new and copied files before upload. Existing PanshFS ciphertext is uploaded byte for byte.
 - Cloud names and extensions remain unchanged. Explorer shows a lock badge on files stored as ciphertext. The drive opens a decrypted view when a saved key matches and serves the stored ciphertext when no key matches.
-- The modern Windows 11 context menu has a **PanshFS** group with **加密 / 更换密钥** (Encrypt / Change key), **解密** (Decrypt), **加密设置** (Encryption settings), and **分享** (Share). Folder selections support sharing and settings. Confirming the Decrypt action replaces the current cloud version with plaintext.
+- The modern Windows 11 context menu has a **PanshFS** group with **加密 / 更换密钥** (Encrypt / Change key), **解密** (Decrypt), **加密设置** (Encryption settings), and **分享** (Share). The encryption and decryption dialogs display the name and masked preview of the matching or selected key. Confirming Decrypt replaces the current cloud version with plaintext.
 - The Windows user profile protects the local key store with DPAPI. To regain access after deleting a key, import a saved copy of that key. The previous Vault folder appears as an ordinary folder. The Vault manager and recovery-key workflow have been removed.
 
 ## Sharing and transfers
 
-1. Choose **PanshFS → 分享** in Explorer. Plaintext items support anonymous and named-recipient sharing. Encrypted items use an anonymous link and an independent encryption password.
-2. When the link is active, PanshFS copies the link and any link-access and encryption passwords. Single-file shares generate an independent password. Folder shares include an encrypted manifest.
-3. Recipients transfer the file or whole folder through the AnyShare website. In **加密设置 → 导入加密分享密码**, paste the encryption password or full share message. Open the transferred file from the PanshFS drive for transparent decryption. The cloud copy remains encrypted. A folder transfer should include its manifest.
+1. Choose **PanshFS → 分享** in Explorer. Plaintext items support anonymous and named-recipient sharing. An encrypted share can reuse any saved key or use an automatically generated share key. Recipients can also use a reused key on other files protected by it.
+2. When the link is active, PanshFS copies the link and any link-access password and share key. Replacing a different existing single-file share key asks for confirmation. Folder shares include an encrypted manifest.
+3. Recipients transfer the file or whole folder through the AnyShare website. In **加密设置 → 添加密钥**, paste the key or full share message. The drive opens a decrypted view while the cloud copy remains encrypted. A folder transfer should include its manifest.
 
 AnyShare can see names, sizes, directory structure, and timestamps. Local caches and temporary files may contain decrypted content.
 

@@ -10,8 +10,8 @@ import httpx
 
 import pansh_crypt as crypto
 from pansh_api import ApiError, PanshAPI
-from pansh_content import CipherMatch, read_remote_range, saved_share_passwords
-from pansh_keys import KeyState, SHARE_PASSWORD
+from pansh_content import CipherMatch, read_remote_range
+from pansh_keys import KeyState
 
 MANIFEST_PREFIX = ".panshfs-share-"
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
@@ -34,13 +34,7 @@ def manifest_entry(server_path: str, display_path: str, header: crypto.FileHeade
     }
 
 
-@dataclass(frozen=True)
-class ManifestFile:
-    header: crypto.FileHeader
-    name: str
-
-
-def _entry(raw: dict) -> ManifestFile:
+def _entry(raw: dict) -> crypto.FileHeader:
     if not isinstance(raw, dict):
         raise ValueError("invalid manifest entry")
     file_id = base64.b64decode(raw["file_id"], validate=True)
@@ -52,8 +46,7 @@ def _entry(raw: dict) -> ManifestFile:
             or not 4096 <= chunk <= 4 * 1024 * 1024 or not 0 <= size < 2**64
             or count != (size + chunk - 1) // chunk):
         raise ValueError("invalid manifest entry")
-    name = str(raw.get("path", "")).rsplit("/", 1)[-1]
-    return ManifestFile(crypto.FileHeader(crypto.VERSION, chunk, file_id, nonce, key, size, count, has_share=True), name)
+    return crypto.FileHeader(crypto.VERSION, chunk, file_id, nonce, key, size, count, has_share=True)
 
 
 class FolderShares:
@@ -61,7 +54,7 @@ class FolderShares:
         self.api = api
         self.client = client
         self._lock = threading.Lock()
-        self._entries: dict[tuple, tuple[float, dict[tuple[bytes, bytes], ManifestFile]]] = {}
+        self._entries: dict[tuple, tuple[float, dict[tuple[bytes, bytes], CipherMatch]]] = {}
         self._folders: dict[str, tuple[float, list[dict]]] = {}
 
     def clear(self) -> None:
@@ -76,9 +69,9 @@ class FolderShares:
                 self._folders.clear()
             self._folders[folder] = (time.monotonic(), manifests)
 
-    def _get_folder(self, folder: str, state: KeyState, passwords: tuple[str, ...]):
+    def _get_folder(self, folder: str, state: KeyState):
         now = time.monotonic()
-        cache_key = (folder, tuple(key.id for key in state.keys if key.kind == SHARE_PASSWORD))
+        cache_key = (folder, tuple(key.id for key in state.keys))
         # Keep misses single-flight so a folder listing does not run its KDF once per file.
         with self._lock:
             hit = self._entries.get(cache_key)
@@ -99,15 +92,14 @@ class FolderShares:
                         continue
                     url = self.api.download_url(item["docid"])
                     blob = read_remote_range(self.client, url, 0, size, timeout=10)
-                    for password in passwords:
+                    for key in state.keys:
                         try:
-                            manifest = crypto.decrypt_manifest(blob, password)
+                            manifest = crypto.decrypt_manifest(blob, key.export_text())
                         except crypto.WrongPassword:
                             continue
                         for raw in manifest.get("entries", []):
-                            record = _entry(raw)
-                            header = record.header
-                            entries[(header.file_id, header.header_nonce)] = record
+                            header = _entry(raw)
+                            entries[(header.file_id, header.header_nonce)] = CipherMatch(header, key)
                         break
                 except (ApiError, OSError, httpx.HTTPError, ValueError, KeyError, TypeError,
                         AttributeError, binascii.Error, crypto.CryptError):
@@ -118,14 +110,13 @@ class FolderShares:
         return entries
 
     def match(self, remote: str, prefix: bytes, size: int, state: KeyState) -> CipherMatch | None:
-        passwords = saved_share_passwords(state)
-        if not passwords:
+        if not state.keys:
             return None
         chunk_size, file_id, nonce = crypto.parse_base_prefix(prefix)
         folder = remote.rsplit("/", 1)[0]
         while folder == self.api.home or folder.startswith(self.api.home + "/"):
-            record = self._get_folder(folder, state, passwords).get((file_id, nonce))
+            record = self._get_folder(folder, state).get((file_id, nonce))
             if record and record.header.chunk_size == chunk_size and crypto.cipher_size(record.header) == size:
-                return CipherMatch(record.header, shared_name=record.name)
+                return record
             folder = folder.rpartition("/")[0]
         return None

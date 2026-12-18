@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 import tkinter as tk
+from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -26,6 +27,7 @@ import pansh_share as ps
 import pansh_share_crypt as psc
 from pansh_api import AuthRequiredError, PanshAPI
 from pansh_file_operations import require_current
+from pansh_keys import normalize_key_text, preview_key_text, random_key_text
 
 PERM_TIERS = {
     "仅在线预览": dict(preview=True, download=False, upload=False, delete=False),
@@ -196,8 +198,10 @@ class ShareDialog:
         self.share_source: psc.ShareSource | None = None
         self._resolved_path = ""
         self._copied_link_password = ""
-        self.crypto_out_var = tk.StringVar()
-        self.crypto_var = tk.StringVar()
+        self._copied_share_key = ""
+        self.crypto_out_preview = tk.StringVar()
+        self.crypto_choices: list[tuple[str, str]] = []
+        self.crypto_manual = tk.StringVar()
 
         self.path_var = tk.StringVar(value=initial_path)
         self.status_var = tk.StringVar(value="正在连接 AnyShare…")
@@ -273,7 +277,7 @@ class ShareDialog:
 
         # anonymous options
         self.anon_frame = ttk.LabelFrame(self.options, text="匿名链接选项", padding=8)
-        self.password_label = ttk.Label(self.anon_frame, text="密码")
+        self.password_label = ttk.Label(self.anon_frame, text="链接访问密码")
         self.password_label.grid(row=0, column=0, sticky="w")
         self.password_entry = ttk.Entry(self.anon_frame, textvariable=self.password_var, show="*")
         self.password_entry.grid(row=0, column=1, sticky="ew", padx=6)
@@ -288,12 +292,14 @@ class ShareDialog:
         ttk.Checkbutton(perm_frame, text="上传", variable=self.upload_var).pack(side="left", padx=(8, 0))
 
         self.crypto_frame = ttk.Frame(self.anon_frame)
-        ttk.Label(self.crypto_frame, text="文件夹分享密码").pack(side="left")
-        self.crypto_entry = ttk.Entry(self.crypto_frame, textvariable=self.crypto_var, show="*", width=24)
-        self.crypto_entry.pack(side="left", padx=(6, 0))
-        ttk.Button(self.crypto_frame, text="生成", command=self._gen_crypto).pack(side="left", padx=(6, 0))
-        ttk.Label(self.crypto_frame, text="（至少 8 位）",
-                  foreground="#666").pack(side="left", padx=(6, 0))
+        ttk.Label(self.crypto_frame, text="加密分享密钥").grid(row=0, column=0, sticky="w")
+        self.crypto_combo = ttk.Combobox(self.crypto_frame, state="readonly")
+        self.crypto_combo.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        self.crypto_combo.bind("<<ComboboxSelected>>", self._update_key_input)
+        self.crypto_entry = ttk.Entry(self.crypto_frame, textvariable=self.crypto_manual, show="•")
+        self.crypto_key_hint = ttk.Label(self.crypto_frame, text="已保存的密钥也可解锁用同一密钥保护的其他文件。",
+                                         foreground="#555")
+        self.crypto_frame.columnconfigure(1, weight=1)
         self.anon_frame.columnconfigure(1, weight=1)
 
         # realname options
@@ -347,8 +353,8 @@ class ShareDialog:
         self.copy_btn = ttk.Button(url_row, text="复制", command=self._copy_url, state="disabled")
         self.copy_btn.pack(side="left", padx=(6, 0))
         self.crypto_out_frame = ttk.Frame(result_frame)
-        ttk.Label(self.crypto_out_frame, text="加密分享密码").pack(side="left")
-        self.crypto_out_entry = ttk.Entry(self.crypto_out_frame, textvariable=self.crypto_out_var,
+        ttk.Label(self.crypto_out_frame, text="分享密钥预览").pack(side="left")
+        self.crypto_out_entry = ttk.Entry(self.crypto_out_frame, textvariable=self.crypto_out_preview,
                                           state="readonly")
         self.crypto_out_entry.pack(side="left", fill="x", expand=True, padx=(6, 0))
 
@@ -374,10 +380,40 @@ class ShareDialog:
     def _toggle_password(self) -> None:
         self.password_entry.configure(show="" if self.show_password.instate(["selected"]) else "*")
 
-    def _gen_crypto(self) -> None:
-        import secrets
-        alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
-        self.crypto_var.set("".join(secrets.choice(alphabet) for _ in range(16)))
+    def _set_share_keys(self, source: psc.ShareSource) -> None:
+        self.crypto_choices = [(key.label(), key.export_text()) for key in source.keys]
+        index = -1
+        if source.existing_key:
+            index = next((i for i, (_, text) in enumerate(self.crypto_choices) if text == source.existing_key), -1)
+            if index < 0:
+                index = len(self.crypto_choices)
+                self.crypto_choices.append((f"原分享密钥  ·  {preview_key_text(source.existing_key)}", source.existing_key))
+        generated = len(self.crypto_choices)
+        self.crypto_choices.append(("自动生成分享密钥", source.generated_key))
+        if source.item.is_dir:
+            self.crypto_choices.append(("手动输入…", ""))
+        self.crypto_combo.configure(values=[label for label, _ in self.crypto_choices])
+        self.crypto_combo.current(index if index >= 0 else generated)
+        self.crypto_manual.set("")
+        self._update_key_input()
+
+    def _update_key_input(self, _event=None) -> None:
+        if self.crypto_combo.get() == "手动输入…":
+            self.crypto_entry.grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(6, 0))
+        else:
+            self.crypto_entry.grid_remove()
+        if self.share_source and 0 <= self.crypto_combo.current() < len(self.share_source.keys):
+            self.crypto_key_hint.grid(row=2, column=1, sticky="w", padx=(6, 0), pady=(6, 0))
+        else:
+            self.crypto_key_hint.grid_remove()
+
+    def _selected_share_key(self) -> str:
+        label, value = self.crypto_choices[self.crypto_combo.current()]
+        if label == "手动输入…":
+            value = self.crypto_manual.get().strip()
+        if label == "自动生成分享密钥" and not value:
+            value = random_key_text()
+        return normalize_key_text(value)
 
     def _apply_mode(self) -> None:
         if self.encrypted_target and self.mode_var.get() != "anonymous":
@@ -386,8 +422,8 @@ class ShareDialog:
             self.real_frame.pack_forget()
             self.anon_frame.pack(fill="both", expand=True)
             required = self.anon_policy.must_set_password
-            self.password_label.configure(text="密码（必填）" if required else "密码")
-            if self.encrypted_target and self.target.is_dir:
+            self.password_label.configure(text="链接访问密码（必填）" if required else "链接访问密码")
+            if self.encrypted_target:
                 self.crypto_frame.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(8, 0))
             else:
                 self.crypto_frame.grid_remove()
@@ -594,6 +630,7 @@ class ShareDialog:
         self.real_radio.state(["disabled"] if source.encrypted or not self.caps.inner_link else ["!disabled"])
         if source.encrypted:
             self.mode_var.set("anonymous")
+            self._set_share_keys(source)
         kind = "文件夹" if item.is_dir else "文件"
         label = f"{item.name}（{kind}）"
         if source.encrypted:
@@ -725,10 +762,10 @@ class ShareDialog:
             if not (self.preview_var.get() or self.download_var.get()):
                 self._set_status("至少选择预览或下载权限")
                 return
-            folder_password = self.crypto_var.get().strip() if self.target.is_dir else ""
-            if self.target.is_dir and not 8 <= len(folder_password) <= 1024:
-                self._set_status("加密分享密码须为 8–1024 个字符")
-                self.crypto_entry.focus_set()
+            try:
+                share_key = self._selected_share_key()
+            except pc.CryptError as exc:
+                self._set_status(str(exc))
                 return
             expiry = self._expiry_args()
             if expiry is None:
@@ -741,20 +778,14 @@ class ShareDialog:
                 self._set_status("该策略要求设置链接访问密码")
                 self.password_entry.focus_set()
                 return
-            if link_password and link_password == folder_password:
+            if link_password and link_password == share_key:
                 self._set_status("请为链接访问和加密分享设置不同的密码")
                 self.crypto_entry.focus_set()
                 return
-            self._busy = True
-            self._enable_controls(False)
-            self.progress.start(12)
-            self._set_status("正在准备加密分享…")
             source = self.share_source.item
             target = self.target
-            self._submit(
-                lambda: self._create_encrypted_share(path, source, target, folder_password, expiry,
-                                                     preview, download, upload, link_password),
-                lambda result: self._on_created(result[0], link_password, result[1]), self._on_error)
+            self._submit_encrypted_share(path, source, target, share_key, expiry,
+                                         preview, download, upload, link_password)
             return
         mode = self.mode_var.get()
         if mode == "anonymous":
@@ -810,21 +841,38 @@ class ShareDialog:
 
         self._submit(create_plain_share, lambda link: self._on_created(link, link_password), self._on_error)
 
-    def _create_encrypted_share(self, path, source, target, folder_password, expiry,
-                                preview, download, upload, link_password):
-        crypto_password = psc.prepare_encrypted_share(self.api, path, source, folder_password)
-        if link_password and link_password == crypto_password:
-            raise ps.ShareError("请为链接访问和加密分享设置不同的密码")
-        link = ps.create_anonymous(
-            target=target,
-            preview=preview,
-            download=download,
-            upload=upload,
-            password=link_password,
-            api=self.api,
-            **expiry,
-        )
-        return link, crypto_password
+    def _submit_encrypted_share(self, path, source, target, share_key, expiry,
+                                preview, download, upload, link_password, *, replace_slot=False):
+        self._busy = True
+        self._enable_controls(False)
+        self.progress.start(12)
+        self._set_status("正在准备加密分享…")
+
+        def work():
+            return psc.prepare_encrypted_share(self.api, path, source, share_key, replace_slot=replace_slot)
+
+        def prepared(item):
+            if item != source:
+                self.share_source = replace(self.share_source, item=item, existing_key=share_key)
+                self._set_share_keys(self.share_source)
+            self._submit(lambda: ps.create_anonymous(target=target, preview=preview, download=download,
+                                                     upload=upload, password=link_password, api=self.api, **expiry),
+                         lambda link: self._on_created(link, link_password, share_key), self._on_error)
+
+        def on_error(exc):
+            if isinstance(exc, psc.ExistingShareKey):
+                self._busy = False
+                self.progress.stop()
+                self._enable_controls(True)
+                if messagebox.askyesno("更换分享密钥", str(exc), default="no", parent=self.root):
+                    self._submit_encrypted_share(path, source, target, share_key, expiry, preview, download,
+                                                 upload, link_password, replace_slot=True)
+                else:
+                    self._set_status("请选择要使用的分享密钥")
+                return
+            self._on_error(exc)
+
+        self._submit(work, prepared, on_error)
 
     def _clipboard_text(self) -> str:
         url = self.url_var.get().strip()
@@ -833,8 +881,8 @@ class ShareDialog:
         lines = [url]
         if self._copied_link_password:
             lines.append(f"链接访问密码：{self._copied_link_password}")
-        if self.crypto_out_var.get():
-            lines.append(f"加密分享密码：{self.crypto_out_var.get()}")
+        if self._copied_share_key:
+            lines.append(f"加密分享密钥：{self._copied_share_key}")
         return "\n".join(lines)
 
     def _on_created(self, link: ps.ShareLink, link_password: str = "", crypto_password: str = "") -> None:
@@ -843,7 +891,8 @@ class ShareDialog:
         self._enable_controls(True)
         self._pending_link = link
         self._copied_link_password = link_password
-        self.crypto_out_var.set(crypto_password)
+        self._copied_share_key = crypto_password
+        self.crypto_out_preview.set(preview_key_text(crypto_password) if crypto_password else "")
         if crypto_password:
             self.crypto_out_frame.pack(fill="x", pady=(6, 0))
         else:
@@ -927,8 +976,8 @@ class ShareDialog:
             except Exception:
                 copied = False
         if copied:
-            includes_password = self._copied_link_password or self.crypto_out_var.get()
-            label = "链接和密码" if includes_password else "链接"
+            includes_password = self._copied_link_password or self._copied_share_key
+            label = "链接和凭据" if includes_password else "链接"
             self._set_status(f"{label}已复制到剪贴板")
         else:
             self._set_status("复制失败，请手动选择复制")
@@ -951,6 +1000,8 @@ class ShareDialog:
                 pass
         try:
             self.perm_combo.configure(state="readonly" if enabled else "disabled")
+            self.crypto_combo.configure(state="readonly" if enabled else "disabled")
+            self.crypto_entry.configure(state=state)
         except Exception:
             pass
 

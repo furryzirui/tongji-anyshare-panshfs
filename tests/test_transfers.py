@@ -105,11 +105,21 @@ class TransferTests(unittest.TestCase):
 
     def test_single_file_transfers_and_shares_keep_ciphertext(self):
         expected = operations.resolve_item(self.api, self.path)
+        chosen = self.keys.generate("Recipient key")
+        password = chosen.export_text()
         with self.client() as client:
             shares = FolderShares(self.api, client)
-            password = sharing._share_file(self.api, client, expected, self.keys.snapshot(), shares)
+            self.assertEqual(sharing._share_file(self.api, client, expected, self.keys.snapshot(), shares,
+                                                self.key.export_text()), self.key.export_text())
+            self.assertEqual(self.api.write_count, 0)
+            raw = self.api.objects[expected.docid][1]
+            header, _ = sharing.shared_file_header(raw[:crypto.HEADER_SIZE], self.key.export_text())
+            self.assertEqual(header.plaintext_size, len(self.plain))
+            sharing._share_file(self.api, client, expected, self.keys.snapshot(), shares, password)
             expected = operations.resolve_item(self.api, self.path)
-            self.assertEqual(password, sharing._share_file(self.api, client, expected, self.keys.snapshot(), shares))
+            self.assertEqual(password, sharing._share_file(self.api, client, expected, self.keys.snapshot(), shares, password))
+            with self.assertRaises(sharing.ExistingShareKey):
+                sharing._share_file(self.api, client, expected, self.keys.snapshot(), shares, "other recipient key")
             self.assertEqual(self.api.write_count, 1)
             self.api.transfer(self.remote, "Home/Transferred.txt")
             transferred = operations.resolve_item(self.api, paths.MOUNT + "\\Transferred.txt")
@@ -119,8 +129,11 @@ class TransferTests(unittest.TestCase):
             state = operations.inspect_file(self.api, client, transferred, receiver.snapshot(), shares)
             self.assertTrue(state.ciphertext)
             self.assertIsNone(state.match)
-            receiver.import_share("From sender", password)
+            imported = receiver.add("From sender", f"https://example.test/link/42\n加密分享密钥：{password}")
             match = operations.inspect_file(self.api, client, transferred, receiver.snapshot(), shares).match
+            self.assertEqual(match.key, imported)
+            header, _ = sharing.shared_file_header(raw[:crypto.HEADER_SIZE], password)
+            self.assertEqual(header, match.header)
             self.assertEqual(match.header.plaintext_size, len(self.plain))
             self.assertEqual(self.api.objects[transferred.docid][1], raw)
 
@@ -130,20 +143,23 @@ class TransferTests(unittest.TestCase):
         self.api.add("Home/Send/Sub/encrypted.txt", self.api.objects[self.remote][1])
         self.api.add("Home/Send/plain.txt", self.plain)
         origin = operations.resolve_item(self.api, paths.MOUNT + "\\Send")
+        selected = self.keys.generate("Key for the folder recipient")
         with self.client() as client:
             shares = FolderShares(self.api, client)
-            first = sharing._share_folder(self.api, client, origin, self.keys.snapshot(), shares, "passphrase-first")
+            first = sharing._share_folder(self.api, client, origin, self.keys.snapshot(), shares, selected.export_text())
             sharing._share_folder(self.api, client, origin, self.keys.snapshot(), shares, "passphrase-second")
             self.assertTrue(any(is_manifest(item["name"]) for item in self.api.list_dir(origin.docid)["files"]))
             self.api.transfer("Home/Send", "Home/Transferred")
             receiver = KeyStore(self.receiver)
             self.addCleanup(receiver.close)
-            receiver.import_share("First link", first)
+            imported = receiver.add("First link", first)
             path = paths.MOUNT + "\\Transferred\\Sub\\encrypted.txt"
             item = operations.resolve_item(self.api, path)
             view = operations.inspect_file(self.api, client, item, receiver.snapshot(), shares)
             self.assertTrue(view.ciphertext)
             self.assertIsNotNone(view.match)
+            self.assertEqual(view.match.key, imported)
+            self.assertFalse(view.match.owns_header or view.match.master_key)
             source, output = self.root / "downloaded", self.root / "plaintext"
             operations.download_file(self.api, client, item, source)
             crypto.decrypt_file_using_header(source, output, view.match.header)
@@ -170,6 +186,32 @@ class TransferTests(unittest.TestCase):
             operations.transform_file(self.path, latest, key_id=None)
         self.assertEqual(self.api.objects[expected.docid][1], self.plain)
 
+    def test_edit_preserves_selected_share_key(self):
+        recipient = self.keys.generate("Key selected for sharing")
+        item = operations.resolve_item(self.api, self.path)
+        password = recipient.export_text()
+        with self.client() as client:
+            sharing._share_file(self.api, client, item, self.keys.snapshot(), FolderShares(self.api, client), password)
+
+        self.enterContext(patch.multiple(fs, PanshAPI=lambda **_: self.api, DATA_DIR=self.sender,
+                                         CACHE=self.root / "cache", TMP=self.root / "tmp"))
+        ops = fs.PanshFS()
+        self.addCleanup(ops.close_resources)
+        ops._downloads.close()
+        ops._downloads = self.client()
+        ops._shares = FolderShares(self.api, ops._downloads)
+        file = ops.open("\\sample.txt", 0, fs.WRITE_ACCESS)
+        ops.write(file, b"edit", 0, False, False)
+        ops.flush(file)
+        ops.close(file)
+
+        raw = self.api.objects[self.remote][1]
+        header, _ = sharing.shared_file_header(raw[:crypto.HEADER_SIZE], password)
+        stored, output = self.root / "stored", self.root / "edited"
+        stored.write_bytes(raw)
+        crypto.decrypt_file_using_header(stored, output, header)
+        self.assertEqual(output.read_bytes(), b"edit" + self.plain[4:])
+
     def test_real_winfsp_mount_badges_and_keeps_names(self):
         import ctypes
         mask = ctypes.windll.kernel32.GetLogicalDrives()
@@ -191,8 +233,7 @@ class TransferTests(unittest.TestCase):
                               reject_irp_prior_to_transact0=0)
         drive.start()
         self.addCleanup(drive.stop)
-        self.keys.select_upload_key(self.key.id)
-        self.keys.toggle_upload()
+        self.keys.set_upload(True, self.key.id)
         plain = point / "copied.txt"
         plain.write_bytes(self.plain)
         payload = self.api.objects["Home/copied.txt"][1]

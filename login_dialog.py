@@ -93,6 +93,7 @@ class LoginDialog:
             return
         username = self.user_var.get().strip()
         password = self.pass_var.get()
+        remember = self.remember.get()
         if not username or not password:
             self.status_var.set("请输入账号和密码")
             return
@@ -102,7 +103,7 @@ class LoginDialog:
 
         def work() -> None:
             try:
-                record = pansh_auth.login(username, password, remember=self.remember.get())
+                record = pansh_auth.login(username, password, remember=remember)
             except BaseException as exc:  # noqa: BLE001
                 self._q.put(("err", exc))
             else:

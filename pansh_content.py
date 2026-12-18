@@ -3,76 +3,85 @@ import base64
 import hmac
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 import httpx
 
 import pansh_crypt as crypto
-from pansh_keys import MASTER, SHARE_PASSWORD, KeyState
+from pansh_keys import MASTER, Key, KeyState
 
 
 @dataclass(frozen=True)
 class CipherMatch:
     header: crypto.FileHeader
-    master_key: bytes | None = field(repr=False, default=None)
-    shared_name: str = ""
+    key: Key = field(repr=False)
+    owns_header: bool = False
+
+    @property
+    def master_key(self) -> crypto.EncryptionKey | None:
+        return self.key.encryption_key if self.owns_header else None
 
 
-def match_header(data: bytes, size: int, masters: Iterable[bytes],
-                 share_passwords: Iterable[str] = ()) -> CipherMatch | None:
+def match_saved_keys(data: bytes, size: int, state: KeyState) -> CipherMatch | None:
     """Return authenticated metadata, or leave the stored bytes visible as-is."""
     if not crypto.is_ciphertext(data, size):
         return None
-    for master in masters:
+    raw_key = data[9] == 0
+    for key in state.keys:
+        if raw_key != (key.kind == MASTER):
+            continue
         try:
-            header = crypto.parse_header(data, master)
+            header = crypto.parse_header(data, key.encryption_key)
         except crypto.WrongPassword:
             continue
         except crypto.CryptError:
             break
         if crypto.cipher_size(header) == size:
-            return CipherMatch(header, master)
+            return CipherMatch(header, key, owns_header=True)
 
-    salt, _, _, ciphertext = crypto._parse_share_fields(data)
-    if not any(salt) or not any(ciphertext):
+    if not crypto.has_share_slot(data):
         return None
-    for password in share_passwords:
+    for key in state.keys:
         try:
-            params = crypto.parse_share_slot(data, password)
+            params = crypto.parse_share_slot(data, key.export_text())
         except crypto.WrongPassword:
             continue
         except crypto.CryptError:
             break
-        name = params.pop("name")
+        params.pop("name")
         header = crypto.FileHeader(crypto.VERSION, **params, has_share=True)
         if crypto.cipher_size(header) == size:
-            return CipherMatch(header, shared_name=name)
+            return CipherMatch(header, key)
     return None
 
 
-def encrypt_unless_ciphertext(src: Path, dst: Path, master_key: bytes, *, share_password: str = "",
-                              share_name: str = "") -> bool:
+def encrypt_unless_ciphertext(src: Path, dst: Path, master_key: crypto.EncryptionKey, *, share_password: str = "",
+                              share_name: str = "") -> crypto.FileHeader | None:
     """Write an encrypted file to dst, unless src already has the PanshFS format."""
     src = Path(src)
     with src.open("rb") as handle:
         if crypto.is_ciphertext(handle.read(crypto.HEADER_SIZE), src.stat().st_size):
-            return False
-    crypto.encrypt_file(src, dst, master_key, share_password=share_password, share_name=share_name)
-    return True
+            return None
+    return crypto.encrypt_file(src, dst, master_key, share_password=share_password, share_name=share_name)
 
 
-def file_share_password(key: bytes, docid: str) -> str:
-    secret = hmac.digest(key, b"PanshFS file sharing v1\0" + docid.encode("utf-8"), "sha256")[:24]
+def file_share_password(key: crypto.EncryptionKey, docid: str) -> str:
+    material = key.encode("utf-8") if isinstance(key, str) else key
+    secret = hmac.digest(material, b"PanshFS file sharing v1\0" + docid.encode("utf-8"), "sha256")[:24]
     return base64.urlsafe_b64encode(secret).decode("ascii")
 
 
-def saved_share_passwords(state: KeyState) -> tuple[str, ...]:
-    return tuple(key.secret.decode("utf-8") for key in state.keys if key.kind == SHARE_PASSWORD)
-
-
-def match_saved_keys(data: bytes, size: int, state: KeyState) -> CipherMatch | None:
-    masters = tuple(key.secret for key in state.keys if key.kind == MASTER)
-    return match_header(data, size, masters, saved_share_passwords(state))
+def matching_share_password(data: bytes, passwords) -> str | None:
+    if not crypto.has_share_slot(data):
+        return None
+    for password in passwords:
+        try:
+            crypto.parse_share_slot(data, password)
+        except crypto.WrongPassword:
+            continue
+        except crypto.CryptError:
+            return None
+        return password
+    return None
 
 
 def read_remote_range(client: httpx.Client, url: str, offset: int, length: int,
