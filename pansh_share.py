@@ -121,6 +121,12 @@ def _api_and_remote(path: str, api: PanshAPI | None = None) -> tuple[PanshAPI, s
 def resolve_target(path: str, *, api: PanshAPI | None = None) -> Target:
     api, remote = _api_and_remote(path, api)
     try:
+        raw = path.strip().strip('"')
+        if len(raw) >= 2 and raw[1] == ":":
+            from pansh_file_operations import resolve_item
+
+            item = resolve_item(api, raw)
+            return Target(item.docid, item.name, item.is_dir, item.remote)
         info = api.resolve(remote)
     except FileNotFoundError as exc:
         raise ShareError("路径不存在或无权限") from exc

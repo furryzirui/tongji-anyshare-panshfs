@@ -8,7 +8,7 @@ import httpx
 
 import pansh_share as ps
 from pansh_keys import KeyStore, random_key_text
-from pansh_names import locked_names
+from pansh_names import encrypted_name, file_view_names
 from share_contacts import ShareContacts
 
 
@@ -88,12 +88,15 @@ class ShareTests(unittest.TestCase):
     def test_locked_aliases_avoid_real_names_and_fit_windows(self):
         files = [{"name": "report.docx", "docid": "a"}, {"name": "report.docx.psfenc", "docid": "b"},
                  {"name": "名" * 248 + ".txt", "docid": "c"}]
-        aliases = locked_names(files, ())
-        self.assertNotEqual(aliases["a"], files[1]["name"])
-        self.assertEqual(len(set(aliases.values())), 3)
-        for name in aliases.values():
-            self.assertTrue(name.endswith(".psfenc"))
-            self.assertLessEqual(len(name.encode("utf-16-le")), 510)
+        aliases = file_view_names(files, ())
+        self.assertNotEqual(aliases["a"][0], files[1]["name"])
+        self.assertNotEqual(aliases["b"][1], files[0]["name"])
+        for locked, unlocked in aliases.values():
+            self.assertTrue(locked.endswith(".psfenc"))
+            self.assertLessEqual(len(locked.encode("utf-16-le")), 510)
+            self.assertLessEqual(len(unlocked.encode("utf-16-le")), 510)
+        self.assertEqual(aliases["b"][0], files[1]["name"])
+        self.assertEqual(encrypted_name("real.psfenc"), "real.psfenc.psfenc")
 
 
 if __name__ == "__main__":

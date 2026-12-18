@@ -37,9 +37,7 @@ constexpr Verb root_verb{
 
 constexpr Verb verbs[] = {
     {{0xdb00d7d7, 0x6c64, 0x422c, {0x94, 0xb2, 0xd2, 0x28, 0x38, 0xd1, 0x4b, 0x24}},
-     L"文件加密…", L"--file-crypto", true},
-    {{0x6bdb24c0, 0x352f, 0x4ef7, {0xb6, 0x7f, 0xf4, 0x27, 0x12, 0x72, 0xd8, 0x63}},
-     L"加密设置…", L"--keys"},
+     L"文件加解密...", L"--file-crypto", true},
     {{0x04c78a3a, 0x26ce, 0x463c, {0xbc, 0x3d, 0xcd, 0x38, 0x7b, 0x1e, 0x15, 0x7f}},
      L"分享…", L"--share"},
 };
@@ -183,7 +181,7 @@ public:
         const auto executable = app_executable();
         if (executable.empty()) return E_FAIL;
         std::wstring command = quote(executable) + L" " + verb_.argument;
-        if (&verb_ != &verbs[1]) command += L" " + quote(path);
+        command += L" " + quote(path);
         command += L" --mount " + path.substr(0, 2);
         const auto folder = executable.substr(0, executable.find_last_of(L'\\'));
         STARTUPINFOW startup{};
@@ -437,7 +435,13 @@ public:
         if (count <= 0) return E_INVALIDARG;
         const DWORD length = GetModuleFileNameW(module, path, static_cast<DWORD>(count));
         if (length == 0 || length >= static_cast<DWORD>(count)) return E_FAIL;
-        *index = 1;  // The app icon is first, followed by IDI_UNLOCKED.
+        const auto* slash = wcsrchr(path, L'\\');
+        if (!slash) return E_FAIL;
+        const auto folder_length = static_cast<size_t>(slash - path + 1);
+        constexpr WCHAR badge[] = L"unlocked.ico";
+        if (folder_length + std::size(badge) > static_cast<size_t>(count)) return E_FAIL;
+        wcscpy_s(path + folder_length, static_cast<size_t>(count) - folder_length, badge);
+        *index = 0;
         *flags = ISIOI_ICONFILE | ISIOI_ICONINDEX;
         return S_OK;
     }
@@ -447,8 +451,10 @@ public:
     }
     HRESULT STDMETHODCALLTYPE IsMemberOf(PCWSTR path, DWORD attributes) override {
         if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE)) return S_FALSE;
-        // Explorer may omit the content-indexing flag. The drive caches the
-        // metadata of listed items, so checking the actual state stays local.
+        if (!on_panshfs(path)) return S_FALSE;
+        // If Explorer omits the indexing bit, ask the mounted drive. Recently
+        // listed items already have their metadata cached in the filesystem.
+        if (attributes & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED) return S_OK;
         return query_status(path) == Status::unlocked ? S_OK : S_FALSE;
     }
 

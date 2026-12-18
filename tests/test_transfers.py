@@ -22,25 +22,29 @@ class MemoryCloud:
 
     def __init__(self):
         self.objects = {}
+        self.paths = {}
         self.write_count = 0
         self.add(self.home, None)
 
     def add(self, remote, content):
-        rev = self.objects.get(remote, (0, b""))[0] + 1
-        self.objects[remote] = rev, content
+        docid = self.paths.setdefault(remote, remote)
+        rev = self.objects.get(docid, (0, b""))[0] + 1
+        self.objects[docid] = rev, content
         return self.resolve(remote)
 
     def resolve(self, remote):
         try:
-            rev, content = self.objects[remote]
+            docid = self.paths[remote]
+            rev, content = self.objects[docid]
         except KeyError as exc:
             raise FileNotFoundError(remote) from exc
-        return {"docid": remote, "name": remote.rsplit("/", 1)[-1], "rev": str(rev),
+        return {"docid": docid, "name": remote.rsplit("/", 1)[-1], "rev": str(rev),
                 "modified": rev, "size": -1 if content is None else len(content)}
 
     def list_dir(self, docid):
         dirs, files = [], []
-        for remote, (_, content) in self.objects.items():
+        for remote, ident in self.paths.items():
+            _, content = self.objects[ident]
             if remote.rpartition("/")[0] == docid:
                 (dirs if content is None else files).append(self.resolve(remote))
         return {"dirs": dirs, "files": files}
@@ -50,21 +54,44 @@ class MemoryCloud:
 
     def delete_file(self, docid):
         del self.objects[docid]
+        del self.paths[self._remote(docid)]
+
+    def _remote(self, docid):
+        return next(path for path, ident in self.paths.items() if ident == docid)
+
+    def rename(self, docid, name, *, is_dir=False):
+        old = self._remote(docid)
+        new = old.rpartition("/")[0] + "/" + name
+        if new != old and new in self.paths:
+            raise FileExistsError(new)
+        del self.paths[old]
+        self.paths[new] = docid
+
+    def move(self, docid, dest, *, is_dir=False):
+        old = self._remote(docid)
+        new = self._remote(dest) + "/" + old.rsplit("/", 1)[-1]
+        if new in self.paths:
+            raise FileExistsError(new)
+        self.paths[new] = self.paths.pop(old)
+        return docid
 
     def quota(self):
         return {"allocated": 10 * 1024**3, "used": 1024**2}
 
     def upload(self, source, parent, name, *, existing_docid=None, rev=None):
-        docid = existing_docid or f"{parent}/{name}"
-        if existing_docid and self.resolve(docid)["rev"] != rev:
+        remote = self._remote(existing_docid) if existing_docid else f"{self._remote(parent)}/{name}"
+        if existing_docid and self.resolve(remote)["rev"] != rev:
             raise RuntimeError("file version changed")
+        if not existing_docid and remote in self.paths:
+            raise FileExistsError(remote)
         self.write_count += 1
-        info = self.add(docid, Path(source).read_bytes())
-        return docid, info["rev"]
+        info = self.add(remote, Path(source).read_bytes())
+        return info["docid"], info["rev"]
 
     def transfer(self, old, new):
-        for name, (_, content) in list(self.objects.items()):
+        for name, docid in list(self.paths.items()):
             if name == old or name.startswith(old + "/"):
+                _, content = self.objects[docid]
                 self.add(new + name[len(old):], content)
 
     def handle(self, request):
@@ -175,19 +202,51 @@ class TransferTests(unittest.TestCase):
         with (patch.object(operations, "PanshAPI", return_value=self.api),
               patch.object(operations, "KeyStore", side_effect=lambda: KeyStore(self.sender)),
               patch.object(operations.httpx, "Client", side_effect=lambda **_: self.client())):
-            operations.transform_file(self.path, expected, key_id=second.id)
+            updated = operations.transform_file(self.path, expected, key_id=second.id)
+        self.assertEqual(updated.name, "sample.txt.psfenc")
+        self.assertEqual(updated.docid, expected.docid)
         payload = self.api.objects[expected.docid][1]
         self.assertEqual(crypto.parse_header(payload, second.secret).plaintext_size, len(self.plain))
         with self.assertRaises(crypto.WrongPassword):
             crypto.parse_header(payload, self.key.secret)
-        latest = operations.resolve_item(self.api, self.path)
         with (patch.object(operations, "PanshAPI", return_value=self.api),
               patch.object(operations, "KeyStore", side_effect=lambda: KeyStore(self.sender)),
               patch.object(operations.httpx, "Client", side_effect=lambda **_: self.client())):
+            latest = operations.resolve_item(self.api, self.path)
+            self.assertEqual(latest.docid, expected.docid)
             with self.assertRaisesRegex(crypto.CryptError, "修改"):
                 operations.transform_file(self.path, expected, key_id=None)
-            operations.transform_file(self.path, latest, key_id=None)
+            decrypted = operations.transform_file(self.path, latest, key_id=None)
+        self.assertEqual(decrypted.name, "sample.txt")
         self.assertEqual(self.api.objects[expected.docid][1], self.plain)
+
+    def test_legacy_name_migration_uses_existing_key_and_keeps_version(self):
+        old = operations.resolve_item(self.api, self.path)
+        raw = self.api.objects[old.docid]
+        with (patch.object(operations, "PanshAPI", return_value=self.api),
+              patch.object(operations, "KeyStore", side_effect=lambda: KeyStore(self.sender)),
+              patch.object(operations.httpx, "Client", side_effect=lambda **_: self.client())):
+            changed = operations.transform_file(self.path, old, key_id=self.key.id)
+        self.assertEqual(changed.name, "sample.txt.psfenc")
+        self.assertEqual(old.docid, changed.docid)
+        self.assertEqual(self.api.objects[old.docid], raw)
+        self.assertEqual(self.api.write_count, 0)
+
+    def test_failed_named_upload_restores_filename_and_leaves_revision(self):
+        old = operations.resolve_item(self.api, self.path)
+        plain = self.root / "new-data"
+        plain.write_bytes(b"replacement")
+        saved = self.api.objects[old.docid]
+        with patch.object(self.api, "upload", side_effect=OSError("interrupted before writing")):
+            with self.assertRaises(OSError):
+                operations.upload_named_revision(self.api, old, plain, "sample.txt.psfenc")
+        self.assertEqual(self.api.resolve(old.remote)["docid"], old.docid)
+        self.assertEqual(self.api.objects[old.docid], saved)
+        self.api.add("Home/sample.txt.psfenc", b"existing different file")
+        with self.assertRaises(FileExistsError):
+            operations.upload_named_revision(self.api, old, plain, "sample.txt.psfenc")
+        self.assertEqual(self.api.objects[old.docid], saved)
+        self.assertEqual(self.api.objects["Home/sample.txt.psfenc"][1], b"existing different file")
 
     def test_edit_preserves_selected_share_key(self):
         recipient = self.keys.generate("Key selected for sharing")
@@ -243,8 +302,11 @@ class TransferTests(unittest.TestCase):
         self.keys.set_upload(True, self.key.id)
         plain = point / "copied.txt"
         plain.write_bytes(self.plain)
-        payload = self.api.objects["Home/copied.txt"][1]
+        payload = self.api.objects["Home/copied.txt.psfenc"][1]
+        cloud_before_read = self.api.objects["Home/copied.txt.psfenc"]
         self.assertEqual(plain.read_bytes(), self.plain)
+        self.assertEqual(self.api.objects["Home/copied.txt.psfenc"], cloud_before_read)
+        self.assertNotIn("Home/copied.txt", self.api.paths)
         self.assertTrue(plain.stat().st_file_attributes & fs.CIPHER_ATTRIBUTE)
         self.assertFalse(plain.stat().st_file_attributes & fs.LOCKED_ATTRIBUTE)
         with plain.open("wb") as out:
@@ -256,28 +318,37 @@ class TransferTests(unittest.TestCase):
         final = b"prefix" + self.plain[::-1][6:]
         self.assertEqual(plain.read_bytes(), final)
         (point / "preserved.txt").write_bytes(payload)
-        self.assertEqual(self.api.objects["Home/preserved.txt"][1], payload)
+        self.assertEqual(self.api.objects["Home/preserved.txt.psfenc"][1], payload)
+        (point / "preserved.txt").rename(point / "renamed.txt")
+        self.assertEqual(self.api.resolve("Home/renamed.txt.psfenc")["docid"], "Home/preserved.txt.psfenc")
+        self.api.add("Home/sub", None)
+        moved_parent = ops._resolve("\\sub")
+        self.assertEqual(moved_parent.path, "Home/sub")
+        (point / "renamed.txt").rename(point / "sub" / "renamed.txt")
+        self.assertEqual((point / "sub" / "renamed.txt").read_bytes(), self.plain)
         blank = point / "blank.txt"
         blank.touch()
         self.assertTrue(blank.stat().st_file_attributes & fs.CIPHER_ATTRIBUTE)
         self.assertEqual(blank.stat().st_size, 0)
         self.keys.remove(self.key.id)
         ops._invalidate()
-        unknown = ops._resolve("\\preserved.txt")
+        with self.assertRaises(fs.NTStatusObjectNameNotFound):
+            ops._resolve("\\sub\\renamed.txt")
+        unknown = ops._resolve("\\sub\\renamed.txt.psfenc")
         self.assertTrue(unknown.attributes() & fs.CIPHER_ATTRIBUTE)
         self.assertIsNone(unknown.cipher_match)
-        locked = point / "preserved.txt.psfenc"
-        listing = {entry["file_name"] for entry in ops.read_directory(ops._resolve("\\"), None)}
+        locked = point / "sub" / "renamed.txt.psfenc"
+        listing = {entry["file_name"] for entry in ops.read_directory(ops._resolve("\\sub"), None)}
         self.assertIn(locked.name, listing)
-        self.assertNotIn("preserved.txt", listing)
+        self.assertNotIn("renamed.txt", listing)
         self.assertTrue(locked.stat().st_file_attributes & fs.LOCKED_ATTRIBUTE)
         self.assertEqual(locked.read_bytes(), payload)
         with patch.object(operations.httpx, "Client", side_effect=lambda **_: self.client()):
-            self.assertEqual(operations.resolve_item(self.api, paths.MOUNT + "\\preserved.txt.psfenc").docid,
-                             "Home/preserved.txt")
-        self.assertEqual(ops.read(ops.open("\\preserved.txt", 0, 0), 0, len(payload)), payload)
+            self.assertEqual(operations.resolve_item(self.api, paths.MOUNT + "\\sub\\renamed.txt.psfenc").docid,
+                             "Home/preserved.txt.psfenc")
+        self.assertEqual(ops.read(ops.open("\\sub\\renamed.txt.psfenc", 0, 0), 0, len(payload)), payload)
         locked.unlink()
-        self.assertNotIn("Home/preserved.txt", self.api.objects)
+        self.assertNotIn("Home/preserved.txt.psfenc", self.api.objects)
 
     def test_share_detects_actual_keys_without_rewriting_ciphertext(self):
         self.api.add("Home/Send", None)

@@ -3,6 +3,7 @@ import ctypes
 import logging
 import os
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -315,6 +316,12 @@ def main() -> None:
         return
     pansh_paths.ensure_dirs()
     pansh_paths.configure_logging("tray")
+    if getattr(sys, "frozen", False):
+        try:
+            from pansh_file_association import register
+            register()
+        except OSError:
+            logging.exception("Could not register the .psfenc file type")
     settings = TraySettings()
     exit_event = pansh_paths.create_stop_event(pansh_paths.TRAY_EXIT_EVENT_NAME)
     menu = pystray.Menu(

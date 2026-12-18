@@ -21,6 +21,7 @@ if (!$sdk) { throw 'Install the Windows SDK packaging tools.' }
 & $Python (Join-Path $src 'make_assets.py') $package
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the Explorer assets.' }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'panshfs.ico') -Destination $work -Force
+Copy-Item -LiteralPath (Join-Path $work 'unlocked.ico') -Destination $destination -Force
 Copy-Item -LiteralPath (Join-Path $src 'AppxManifest.xml') -Destination $package -Force
 
 $env:PANSHFS_VSDEVCMD = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'

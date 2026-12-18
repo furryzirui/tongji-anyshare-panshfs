@@ -16,10 +16,11 @@ def main(output: Path) -> None:
     icon = Image.new("RGBA", (64, 64))
     draw = ImageDraw.Draw(icon)
     draw.rounded_rectangle((2, 2, 62, 62), radius=15, fill="#08766d", outline="white", width=5)
-    draw.arc((24, 12, 46, 35), start=176, end=358, fill="white", width=5)
-    draw.rounded_rectangle((16, 31, 46, 52), radius=4, fill="white")
-    draw.ellipse((28, 38, 35, 45), fill="#08766d")
-    icon.save(output.parent / "unlocked.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64)])
+    draw.arc((30, 10, 50, 32), start=180, end=360, fill="white", width=6)
+    draw.line((33, 20, 33, 34), fill="white", width=6)
+    draw.rounded_rectangle((15, 32, 44, 53), radius=4, fill="white")
+    draw.ellipse((26, 39, 33, 46), fill="#08766d")
+    icon.save(output.parent / "unlocked.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64)], bitmap_format="bmp")
 
 if __name__ == "__main__":
     main(Path(sys.argv[1]))

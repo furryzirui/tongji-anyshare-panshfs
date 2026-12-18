@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 import httpx
 
 import pansh_paths as paths
+from pansh_names import has_locked_suffix, strip_locked_suffix
 from pansh_api import AuthRequiredError, PanshAPI
 import pansh_crypt as pc
 from pansh_crypt import HEADER_SIZE, CryptError, decrypt_file_using_header
@@ -25,7 +26,6 @@ class FileCryptoDialog:
     def __init__(self, root: tk.Tk, path: str, *, open_encrypted: bool, prefer_plain: bool):
         self.root = root
         self.path = path
-        self.open_encrypted = open_encrypted
         self.prefer_plain = prefer_plain
         self.local_file = open_encrypted and not paths.mount_active()
         self.applied_key_id = None
@@ -37,14 +37,15 @@ class FileCryptoDialog:
         self.running = False
         self.results = queue.Queue()
         self.log = paths.configure_logging("file-crypto")
-        root.title("PanshFS 解密文件" if self.local_file else "PanshFS 文件加密")
+        root.title("PanshFS 解密文件" if self.local_file else "PanshFS 文件加解密")
         root.minsize(440, 210)
         root.iconbitmap(str(paths.resource_path("panshfs.ico")))
         root.protocol("WM_DELETE_WINDOW", self._close)
 
         body = ttk.Frame(root, padding=16)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text=path, wraplength=440).pack(fill="x")
+        self.path_display = tk.StringVar(value=path)
+        ttk.Label(body, textvariable=self.path_display, wraplength=440).pack(fill="x")
         self.status = tk.StringVar()
         ttk.Label(body, textvariable=self.status, wraplength=440).pack(fill="x", pady=(8, 10))
         self.matched = tk.StringVar()
@@ -99,6 +100,11 @@ class FileCryptoDialog:
                 done(result)
             elif isinstance(error, AuthRequiredError):
                 self.status.set("请先从托盘登录 AnyShare")
+            elif isinstance(error, FileExistsError):
+                self.status.set(str(error))
+                if self.combo['values']:
+                    self.combo.configure(state="readonly")
+                self._choice_changed()
             elif isinstance(error, FileNotFoundError):
                 self.status.set("云端找不到该文件，或当前账号无权访问")
             elif isinstance(error, CryptError):
@@ -166,7 +172,7 @@ class FileCryptoDialog:
         if protected.match:
             self.matched.set(f"匹配密钥：{protected.match.key.label()}")
             self.matched_label.pack(fill="x", pady=(0, 8), before=self.target_label)
-            if not self.open_encrypted and not self.prefer_plain:
+            if not self.prefer_plain:
                 if protected.match.owns_header:
                     selected = next(i for i, key in enumerate(self.keys, 1) if key.id == protected.match.key.id)
                 else:
@@ -195,7 +201,10 @@ class FileCryptoDialog:
             enabled = protected.ciphertext
         else:
             match = protected.match
-            enabled = not (match and match.owns_header and match.key.id == self.keys[index - 1].id)
+            # Choosing the existing key also lets users rename a legacy
+            # encrypted object metadata-only, leaving existing shares intact.
+            unchanged = match and match.owns_header and match.key.id == self.keys[index - 1].id
+            enabled = not unchanged or not has_locked_suffix(self.item.name)
         self.action.configure(state="normal" if enabled else "disabled")
 
     def _apply(self) -> None:
@@ -217,14 +226,17 @@ class FileCryptoDialog:
         self._run(lambda: transform_file(self.path, item, key_id=key_id), self._finished,
                   "正在处理文件并上传新版本…", mutation=True)
 
-    def _finished(self, _result) -> None:
+    def _finished(self, item) -> None:
+        self.path = str(Path(self.path).with_name(item.name))
+        shown_name = item.name if self.applied_key_id is None else strip_locked_suffix(item.name)
+        self.path_display.set(str(Path(self.path).with_name(shown_name)))
         self.success = "云端当前版本已解密" if self.applied_key_id is None else "云端当前版本已加密"
-        self.open_encrypted = self.prefer_plain = False
+        self.prefer_plain = False
         self._refresh()
 
     def _save_local(self, key) -> None:
         source = Path(self.path)
-        name = source.name.removesuffix(paths.LOCKED_SUFFIX)
+        name = strip_locked_suffix(source.name)
         value = filedialog.asksaveasfilename(title="另存解密副本", initialfile=name, initialdir=source.parent, parent=self.root)
         if not value:
             return

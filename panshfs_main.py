@@ -18,6 +18,9 @@ def main(argv=None) -> int:
     parser.add_argument("--decrypt", metavar="PATH", help="replace a mounted ciphertext with plaintext")
     parser.add_argument("--file-crypto", metavar="PATH", help="change a file's encryption")
     parser.add_argument("--open-encrypted", metavar="PATH", help="open an encrypted file from Explorer")
+    association = parser.add_mutually_exclusive_group()
+    association.add_argument("--register-file-type", action="store_true", help="register the .psfenc file type")
+    association.add_argument("--unregister-file-type", action="store_true", help="remove the .psfenc file type")
     parser.add_argument("--mount", metavar="DRIVE", help="override the mounted drive letter")
     parser.add_argument("--login", action="store_true", help="open the login dialog")
     parser.add_argument("--stop", action="store_true", help="ask the filesystem to stop")
@@ -35,6 +38,14 @@ def main(argv=None) -> int:
         if not re.fullmatch(r"[A-Za-z]:", args.mount):
             parser.error("--mount must be a drive letter, such as P:")
         os.environ["PANSHFS_MOUNT"] = args.mount.upper()
+
+    if args.register_file_type or args.unregister_file_type:
+        import pansh_file_association
+        if args.register_file_type:
+            pansh_file_association.register()
+        else:
+            pansh_file_association.unregister()
+        return 0
 
     if args.fs:
         from panshfs import main as run

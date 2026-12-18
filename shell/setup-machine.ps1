@@ -10,11 +10,15 @@ $classes = "HKLM:\SOFTWARE\Classes\CLSID\$identity"
 $oldOverlay = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers\PanshFS Encrypted'
 $overlayIdentity = '{f5098638-f77c-46e1-86c0-a4555a17699d}'
 $overlayClass = "HKLM:\SOFTWARE\Classes\CLSID\$overlayIdentity"
-$newOverlay = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers\PanshFS Unlocked'
+$previousOverlay = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers\PanshFS Unlocked'
+# Keep the overlay eligible in Explorer's limited set of overlay slots.
+$newOverlay = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers\ PanshFS Unlocked'
 $destination = Join-Path $env:ProgramFiles 'PanshFS Explorer'
 $certFile = Join-Path $PSScriptRoot 'PanshFS-LocalTest.cer'
 $msix = Join-Path $PSScriptRoot 'PanshFS.Explorer.msix'
 $dllSource = Join-Path $PSScriptRoot 'PanshExplorer.dll'
+$badgeSource = Join-Path $PSScriptRoot 'unlocked.ico'
+$badge = Join-Path $destination 'unlocked.ico'
 
 function Remove-OwnedClass([string]$Class) {
     if (Test-Path -LiteralPath "$Class\InprocServer32") { Remove-Item -LiteralPath "$Class\InprocServer32" }
@@ -49,7 +53,9 @@ if ($Check) {
     $handlerId = if ($handlerKey) { $handlerKey.GetValue(''); $handlerKey.Dispose() }
     if ((HasWinFsp) -and !(Test-Path -LiteralPath $oldOverlay) -and $registered -eq $dll -and $handlerId -eq $identity `
         -and (Test-Path -LiteralPath $newOverlay) -and $overlayDll -eq $dll `
-        -and (Test-Path -LiteralPath $dll) -and (Get-AuthenticodeSignature -LiteralPath $msix).Status -eq 'Valid') {
+        -and (Test-Path -LiteralPath $dll) -and (Test-Path -LiteralPath $badge) `
+        -and (Get-FileHash -LiteralPath $badge).Hash -eq (Get-FileHash -LiteralPath $badgeSource).Hash `
+        -and (Get-AuthenticodeSignature -LiteralPath $msix).Status -eq 'Valid') {
         exit 0
     }
     exit 1
@@ -62,6 +68,7 @@ try {
         Remove-OwnedClass $classes
         if (Test-Path -LiteralPath $newOverlay) { Remove-Item -LiteralPath $newOverlay }
         Remove-OwnedClass $overlayClass
+        if (Test-Path -LiteralPath $badge) { Remove-Item -LiteralPath $badge }
     } else {
         $cert = Get-PfxCertificate -FilePath $certFile
         if ($cert.Subject -ne 'CN=PanshFS Local Test') { throw 'Unexpected local package certificate.' }
@@ -97,12 +104,15 @@ try {
         }
         Register-Class $classes 'PanshFS Encryption Status' $dll
         [Microsoft.Win32.Registry]::SetValue('HKEY_LOCAL_MACHINE\SOFTWARE\Classes\*\shellex\PropertySheetHandlers\PanshFSStatus', '', $identity)
+        Copy-Item -LiteralPath $badgeSource -Destination $badge -Force
         Register-Class $overlayClass 'PanshFS Unlocked Overlay' $dll
         New-Item -Path $newOverlay -Force | Out-Null
         Set-Item -LiteralPath $newOverlay -Value $overlayIdentity
     }
 
-    if (Test-Path -LiteralPath $oldOverlay) { Remove-Item -LiteralPath $oldOverlay }
+    foreach ($entry in $oldOverlay, $previousOverlay) {
+        if (Test-Path -LiteralPath $entry) { Remove-Item -LiteralPath $entry }
+    }
 
     # Explorer can keep older DLLs open until it exits.
     if (Test-Path -LiteralPath $destination) {

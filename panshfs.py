@@ -35,15 +35,15 @@ from pansh_api import ApiError, AuthRequiredError, PanshAPI
 import pansh_crypt as pc
 from pansh_content import (CipherMatch, encrypt_unless_ciphertext, file_share_password, match_saved_keys,
                            matching_share_password, read_remote_range)
+from pansh_file_operations import CloudItem, upload_named_revision
 from pansh_keys import Key, KeyState, KeyStore
 from pansh_manifests import FolderShares, is_manifest
-from pansh_names import locked_names
+from pansh_names import alias_target, ciphertext_name, encrypted_name, file_view_names, has_locked_suffix, strip_locked_suffix
 from pansh_notify import notify_upload_failure
 from pansh_paths import (
     CACHE_DIR,
     DATA_DIR,
     LOG_DIR,
-    LOCKED_SUFFIX,
     MOUNT,
     TMP_DIR,
     cloud_write_lock,
@@ -98,7 +98,6 @@ class Ctx:
         self.dirty = False
         self.is_new = False
         self.parent_win: str | None = None
-        self.name: str | None = None
         self.orig_rev = ""
         self.display_name = display_name
         self.ciphertext = False
@@ -148,6 +147,7 @@ class PanshFS(BaseFileSystemOperations):
         self._path_cache: dict[tuple, tuple[float, Ctx | None]] = {}
         self._list_cache: dict[tuple, tuple[float, list[Ctx]]] = {}
         self._match_cache: dict[tuple, tuple[float, bool, CipherMatch | None]] = {}
+        self._directory_names: dict[str, tuple[float, dict, dict]] = {}
         self._shares = FolderShares(self.api, self._downloads)
         self._last_remote_change = remote_change_stamp()
         self._uploads = threading.Condition()
@@ -227,11 +227,28 @@ class PanshFS(BaseFileSystemOperations):
         with self._lock:
             self._path_cache.clear()
             self._list_cache.clear()
+            self._directory_names.clear()
 
     def _metadata_ctx(self, remote: str, data: dict, name: str | None) -> Ctx:
         size = int(data.get("size") or 0)
         return Ctx(remote, data["docid"], size == -1, max(0, size), data.get("modified") or 0,
                    data.get("rev") or "", display_name=name)
+
+    def _directory_metadata(self, parent: str, docid: str):
+        now = time.monotonic()
+        with self._lock:
+            hit = self._directory_names.get(docid)
+            if hit and now - hit[0] < 10:
+                return hit[1], hit[2]
+        data = self.api.list_dir(docid)
+        files = data.get("files", [])
+        names = file_view_names(files, data.get("dirs", []))
+        self._shares.remember(parent, data)
+        with self._lock:
+            if len(self._directory_names) >= 256:
+                self._directory_names.clear()
+            self._directory_names[docid] = (time.monotonic(), data, names)
+        return data, names
 
     def _resolve(self, win_path: str) -> Ctx:
         self._check_remote_changes()
@@ -245,20 +262,35 @@ class PanshFS(BaseFileSystemOperations):
                 if hit[1] is None:
                     raise NTStatusObjectNameNotFound()
                 return hit[1]
+        parent, _, requested_name = remote.rpartition("/")
         try:
             data = self.api.resolve(remote)
         except FileNotFoundError:
-            parent_win, name = self._split_win(win_path)
-            if name.casefold().endswith(LOCKED_SUFFIX):
-                parent = self._resolve(parent_win)
-                for child in self._children(parent):
-                    if child.display_name == name and child.ciphertext and not child.cipher_match:
-                        return child
-            with self._lock:
-                self._path_cache[cache_key] = (now, None)
-            raise NTStatusObjectNameNotFound()
-        ctx = self._metadata_ctx(remote, data, PureWindowsPath(win_path).name or None)
-        self._inspect_content(ctx, state)
+            if remote == self._home or not parent:
+                raise NTStatusObjectNameNotFound()
+            try:
+                parent_doc = self.api.resolve(parent)
+            except FileNotFoundError:
+                raise NTStatusObjectNameNotFound()
+            listing, names = self._directory_metadata(parent, parent_doc["docid"])
+            entry = alias_target(requested_name, listing.get("files", []), names)
+            if entry:
+                candidate = self._metadata_ctx(f"{parent}/{entry['name']}", entry, entry["name"])
+                self._inspect_content(candidate, state)
+                locked, unlocked = names[candidate.docid]
+                if candidate.ciphertext and requested_name == (unlocked if candidate.cipher_match else locked):
+                    candidate.display_name = requested_name
+                    ctx = candidate
+                else:
+                    raise NTStatusObjectNameNotFound()
+            else:
+                with self._lock:
+                    self._path_cache[cache_key] = (now, None)
+                raise NTStatusObjectNameNotFound()
+        else:
+            name = data.get("name") or PureWindowsPath(win_path).name or None
+            ctx = self._metadata_ctx(remote, data, name)
+            self._inspect_content(ctx, state)
         if ctx.protection_known:
             with self._lock:
                 if len(self._path_cache) >= 8192:
@@ -275,8 +307,7 @@ class PanshFS(BaseFileSystemOperations):
             hit = self._list_cache.get(cache_key)
             if hit and now - hit[0] < 10:
                 return hit[1]
-        data = self.api.list_dir(ctx.docid)
-        self._shares.remember(ctx.path, data)
+        data, names = self._directory_metadata(ctx.path, ctx.docid)
         items = []
         for item in data.get("dirs", []) + data.get("files", []):
             name = item.get("name", "")
@@ -286,11 +317,13 @@ class PanshFS(BaseFileSystemOperations):
         if candidates:
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(lambda item: self._inspect_content(item, state), candidates))
-        aliases = [child for child in items if child.ciphertext and child.cipher_match is None]
-        if aliases:
-            names = locked_names(data.get("files", []), data.get("dirs", []))
-            for child in aliases:
-                child.display_name = names[child.docid]
+        aliases = []
+        for child in items:
+            if child.ciphertext:
+                locked, unlocked = names[child.docid]
+                child.display_name = unlocked if child.cipher_match else locked
+                if child.display_name != child.path.rsplit("/", 1)[-1]:
+                    aliases.append(child)
         with self._lock:
             if len(self._list_cache) >= 256:
                 self._list_cache.clear()
@@ -446,20 +479,29 @@ class PanshFS(BaseFileSystemOperations):
             with open(upload_path, "rb") as handle:
                 prefix = handle.read(pc.HEADER_SIZE)
             ciphertext = pc.is_ciphertext(prefix, remote_size)
+            if ciphertext and new_match is None:
+                new_match = match_saved_keys(prefix, remote_size, self.keys.snapshot())
+            parent, _, original_name = ctx.path.rpartition("/")
+            name = original_name
+            if ciphertext:
+                if upload_path == cipher_path and not ctx.ciphertext:
+                    name = encrypted_name(original_name)
+                else:
+                    name = ciphertext_name(original_name)
             if ctx.is_new:
                 parent_docid = ctx.parent_docid
                 if not parent_docid:
                     parent = self._resolve(ctx.parent_win or "\\")
                     parent_docid = parent.docid
-                docid, rev = self.api.upload(upload_path, parent_docid, ctx.name)
+                docid, rev = self.api.upload(upload_path, parent_docid, name)
             else:
                 with cloud_write_lock(ctx.docid):
                     current = self.api.resolve(ctx.path)
                     if current.get("docid") != ctx.docid or (current.get("rev") or "") != ctx.orig_rev:
                         raise NTStatusError(NTSTATUS.STATUS_SHARING_VIOLATION)
-                    docid, rev = self.api.upload(
-                        upload_path, None, None, existing_docid=ctx.docid, rev=ctx.orig_rev
-                    )
+                    item = CloudItem.from_metadata(ctx.path, original_name, current)
+                    updated = upload_named_revision(self.api, item, Path(upload_path), name)
+                    docid, rev = updated.docid, updated.rev
         finally:
             if cipher_path:
                 try:
@@ -468,6 +510,7 @@ class PanshFS(BaseFileSystemOperations):
                     pass
         if ctx.local_path and os.path.exists(ctx.local_path):
             ctx.size = os.path.getsize(ctx.local_path)
+        ctx.path = f"{parent}/{name}"
         ctx.docid = docid
         ctx.rev = rev
         ctx.orig_rev = rev
@@ -542,7 +585,6 @@ class PanshFS(BaseFileSystemOperations):
         ctx.dirty = True
         ctx.is_new = True
         ctx.parent_win = parent_win
-        ctx.name = name
         self._invalidate()
         return ctx
 
@@ -594,12 +636,7 @@ class PanshFS(BaseFileSystemOperations):
             name = child.display_name or child.path.rsplit("/", 1)[-1]
             entries.append({"file_name": name, **child.info()})
         entries.sort(key=lambda e: e["file_name"])
-        if marker is None:
-            return entries
-        for i, entry in enumerate(entries):
-            if entry["file_name"] == marker:
-                return entries[i + 1:]
-        return []
+        return entries if not marker else [entry for entry in entries if entry["file_name"] > marker]
 
     def _read_encrypted_range(self, ctx: Ctx, offset: int, length: int) -> bytes:
         header = ctx.cipher_match.header
@@ -725,26 +762,24 @@ class PanshFS(BaseFileSystemOperations):
         old_parent, view_name = self._split_win(file_name)
         new_parent, new_name = self._split_win(new_file_name)
         old_name = ctx.path.rsplit("/", 1)[-1]
-        if ctx.ciphertext and ctx.cipher_match is None and view_name != old_name:
+        if ctx.ciphertext:
             if new_name == view_name:
-                new_name = old_name
-            elif new_name.casefold().endswith(LOCKED_SUFFIX):
-                new_name = new_name[:-len(LOCKED_SUFFIX)]
-                if not new_name:
-                    raise NTStatusAccessDenied()
+                new_name = ciphertext_name(old_name)
+            elif ctx.cipher_match is None:
+                new_name = ciphertext_name(new_name)
+            else:
+                new_name = encrypted_name(new_name)
         dest_path = ctx.path.rpartition("/")[0]
         with cloud_write_lock(ctx.docid):
             if new_parent.casefold() != old_parent.casefold():
                 dest = self._resolve(new_parent)
-                self.api.move(ctx.docid, dest.docid, is_dir=ctx.is_dir)
+                ctx.docid = self.api.move(ctx.docid, dest.docid, is_dir=ctx.is_dir)
                 dest_path = dest.path
                 ctx.path = f"{dest_path}/{old_name}"
             if new_name != old_name:
                 self.api.rename(ctx.docid, new_name, is_dir=ctx.is_dir)
             ctx.path = f"{dest_path}/{new_name}"
-            ctx.name = new_name
-        if ctx.display_name is not None:
-            ctx.display_name = new_name
+        ctx.display_name = strip_locked_suffix(new_name) if ctx.ciphertext and ctx.cipher_match else new_name
         self._invalidate()
 
     def can_delete(self, file_context, file_name):

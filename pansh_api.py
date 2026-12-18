@@ -24,6 +24,15 @@ class ApiError(Exception):
     pass
 
 
+def _name_collision(response: httpx.Response) -> bool:
+    if response.status_code != 403:
+        return False
+    try:
+        return str(response.json().get("code")) == "403002039"
+    except (ValueError, AttributeError):
+        return False
+
+
 class _FileSlice:
     """File-like reader for streaming a byte range without loading it into memory."""
 
@@ -210,18 +219,21 @@ class PanshAPI:
 
     def rename(self, docid: str, name: str, *, is_dir: bool = False) -> None:
         for path in (("/dir/rename" if is_dir else "/file/rename"), "/file/rename"):
-            try:
-                self.api(path, {"docid": docid, "name": name, "ondup": 1})
-                return
-            except FileNotFoundError:
+            response = self._post_raw(path, {"docid": docid, "name": name, "ondup": 1})
+            if _name_collision(response):
+                raise FileExistsError(f"云端已存在同名文件：{name}")
+            if response.status_code == 404:
                 continue
-        raise ApiError("rename failed")
+            if response.status_code >= 400:
+                raise ApiError(f"无法更改云端文件名：HTTP {response.status_code}")
+            return
+        raise FileNotFoundError(docid)
 
-    def move(self, docid: str, dest_parent: str, *, is_dir: bool = False) -> None:
+    def move(self, docid: str, dest_parent: str, *, is_dir: bool = False) -> str:
         for path in (("/dir/move" if is_dir else "/file/move"), "/file/move"):
             try:
-                self.api(path, {"docid": docid, "destparent": dest_parent, "ondup": 1})
-                return
+                moved = self.api(path, {"docid": docid, "destparent": dest_parent, "ondup": 1})
+                return moved.get("docid") or docid
             except FileNotFoundError:
                 continue
         raise ApiError("move failed")
@@ -240,7 +252,7 @@ class PanshAPI:
         size = os.path.getsize(local_path)
         if size > SINGLE_LIMIT:
             return self._multipart_upload(local_path, parent_docid, name, existing_docid, rev, size)
-        return self._single_upload(local_path, parent_docid, name, existing_docid, size)
+        return self._single_upload(local_path, parent_docid, name, existing_docid, rev, size)
 
     @staticmethod
     def _headers(entry: list[str]) -> dict[str, str]:
@@ -251,11 +263,24 @@ class PanshAPI:
                 headers[key] = value
         return headers
 
-    def _single_upload(self, local_path, parent_docid, name, existing_docid, size):
+    def _begin_upload(self, path, body):
+        response = self._post_raw(path, body)
+        if _name_collision(response):
+            raise FileExistsError(f"云端已存在同名文件：{body.get('name', '')}")
+        if response.status_code in (403, 404):
+            raise FileNotFoundError(path)
+        if response.status_code >= 400:
+            raise ApiError(f"上传初始化失败：HTTP {response.status_code}")
+        return response.json()
+
+    def _single_upload(self, local_path, parent_docid, name, existing_docid, rev, size):
         body = {"docid": existing_docid or parent_docid, "length": size, "reqmethod": "PUT"}
-        if not existing_docid:
-            body["name"] = name
-        info = self.api("/file/osbeginupload", body)
+        if existing_docid:
+            if rev:
+                body["editedrev"] = rev
+        else:
+            body.update(name=name, ondup=1)
+        info = self._begin_upload("/file/osbeginupload", body)
         method, url, *raw = info["authrequest"]
         headers = self._headers(info["authrequest"])
         headers["Content-Length"] = str(size)
@@ -272,8 +297,8 @@ class PanshAPI:
                 init["editedrev"] = rev
         else:
             init["name"] = name
-            init["ondup"] = 2
-        info = self.api("/file/osinitmultiupload", init)
+            init["ondup"] = 1
+        info = self._begin_upload("/file/osinitmultiupload", init)
         docid, new_rev, uploadid = info["docid"], info["rev"], info["uploadid"]
 
         count = (size + PART_SIZE - 1) // PART_SIZE

@@ -1,5 +1,5 @@
 ; Offline Windows 11 x64 preview installer.
-#define AppVersion "0.3.2"
+#define AppVersion "0.3.3"
 
 [Setup]
 AppId={{630D8EF1-0529-40EA-BC61-B4CB2FC5EA75}
@@ -42,6 +42,7 @@ Source: "dist\explorer\stop-preview.ps1"; DestDir: "{app}\explorer"; Flags: igno
 Source: "dist\explorer\PanshFS-LocalTest.cer"; DestDir: "{app}\explorer"; Flags: ignoreversion
 Source: "dist\explorer\PanshFS.Explorer.msix"; DestDir: "{app}\explorer"; Flags: ignoreversion
 Source: "dist\explorer\PanshExplorer.dll"; DestDir: "{app}\explorer"; Flags: ignoreversion
+Source: "dist\explorer\unlocked.ico"; DestDir: "{app}\explorer"; Flags: ignoreversion
 Source: "vendor\winfsp-2.2.26323.msi"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "dist\PanshFS\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
@@ -102,6 +103,7 @@ begin
   ExtractTemporaryFile('PanshFS-LocalTest.cer');
   ExtractTemporaryFile('PanshFS.Explorer.msix');
   ExtractTemporaryFile('PanshExplorer.dll');
+  ExtractTemporaryFile('unlocked.ico');
   TempPath := ExpandConstant('{tmp}\setup-machine.ps1');
   if RunScript(TempPath, '-Check', False, Code) and (Code = 0) then
     Result := ''

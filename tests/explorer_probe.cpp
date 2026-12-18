@@ -68,9 +68,9 @@ int wmain(int argc, wchar_t* argv[]) {
     EXPCMDFLAGS flags = ECF_DEFAULT;
     if (FAILED(command->GetFlags(&flags)) || !(flags & ECF_HASSUBCOMMANDS)) return 4;
     if (FAILED(command->GetState(file.Get(), FALSE, &state)) || state != ECS_ENABLED ||
-        !count_subcommands(command.Get(), 3)) return 5;
+        !count_subcommands(command.Get(), 2)) return 5;
     if (FAILED(command->GetState(folder.Get(), FALSE, &state)) || state != ECS_ENABLED ||
-        !count_subcommands(command.Get(), 2)) return 6;
+        !count_subcommands(command.Get(), 1)) return 6;
     if (FAILED(command->GetState(local.Get(), FALSE, &state)) || state != ECS_HIDDEN) return 7;
     if (module) {
         CLSID overlay_id{};
@@ -81,6 +81,11 @@ int wmain(int argc, wchar_t* argv[]) {
         if (FAILED(get_class(overlay_id, IID_PPV_ARGS(&factory)))) return 9;
         ComPtr<IShellIconOverlayIdentifier> overlay;
         if (FAILED(factory->CreateInstance(nullptr, IID_PPV_ARGS(&overlay)))) return 9;
+        WCHAR icon_path[MAX_PATH]{};
+        int index = -1;
+        DWORD icon_flags = 0;
+        if (FAILED(overlay->GetOverlayInfo(icon_path, ARRAYSIZE(icon_path), &index, &icon_flags)) || index != 0 ||
+            GetFileAttributesW(icon_path) == INVALID_FILE_ATTRIBUTES) return 10;
         if (overlay->IsMemberOf(argv[3], FILE_ATTRIBUTE_NOT_CONTENT_INDEXED) != S_FALSE) return 10;
         if (argc == 7 && (overlay->IsMemberOf(argv[5], 0) != S_OK ||
             overlay->IsMemberOf(argv[6], 0) != S_FALSE || overlay->IsMemberOf(argv[1], 0) != S_FALSE)) return 10;
@@ -90,7 +95,7 @@ int wmain(int argc, wchar_t* argv[]) {
     using Ms = std::chrono::duration<double, std::milli>;
     std::printf("Native COM activation: %.2f ms; states and both submenus: %.2f ms\n",
                 Ms(activated - started).count(), Ms(completed - activated).count());
-    std::puts("Verified one menu class, three file actions, two folder actions and scope limited to PanshFS.");
+    std::puts("Verified one menu class, two file actions, one folder action and scope limited to PanshFS.");
     command.Reset();
     local.Reset();
     folder.Reset();
