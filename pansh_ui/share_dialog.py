@@ -1,13 +1,12 @@
 """The Explorer share window for AnyShare."""
 import argparse
-import ctypes
 import datetime as dt
 import queue
 import sqlite3
 import subprocess
 import threading
-import time
 import tkinter as tk
+from functools import partial
 from tkinter import filedialog, messagebox, ttk
 
 import httpx
@@ -18,7 +17,10 @@ import pansh_paths as paths
 import pansh_share as ps
 from pansh_api import AuthRequiredError, PanshAPI
 from pansh_share_crypt import share_source
-from share_contacts import ShareContacts
+
+from .clipboard import copy_to_clipboard
+from .share_contacts import ShareContacts
+from .window import create_root, follow_width, pixels, size_window
 
 UNCHANGED = "不更改"
 PERMISSIONS = {
@@ -43,52 +45,6 @@ def error_message(exc):
     return str(exc) or "操作失败"
 
 
-def copy_to_clipboard(text: str, owner: int) -> bool:
-    """Set CF_UNICODETEXT directly; avoids Tk's delayed-render clipboard."""
-    CF_UNICODETEXT = 13
-    GMEM_MOVEABLE = 0x0002
-    k32 = ctypes.windll.kernel32
-    u32 = ctypes.windll.user32
-    k32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
-    k32.GlobalAlloc.restype = ctypes.c_void_p
-    k32.GlobalLock.argtypes = [ctypes.c_void_p]
-    k32.GlobalLock.restype = ctypes.c_void_p
-    k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
-    k32.GlobalFree.argtypes = [ctypes.c_void_p]
-    k32.GlobalFree.restype = ctypes.c_void_p
-    u32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
-    u32.SetClipboardData.restype = ctypes.c_void_p
-    u32.OpenClipboard.argtypes = [ctypes.c_void_p]
-    u32.OpenClipboard.restype = ctypes.c_bool
-    u32.EmptyClipboard.restype = ctypes.c_bool
-    u32.CloseClipboard.restype = ctypes.c_bool
-    buf = (text + "\0").encode("utf-16-le")
-    for _ in range(5):
-        if u32.OpenClipboard(owner):
-            break
-        time.sleep(0.05)
-    else:
-        return False
-    try:
-        if not u32.EmptyClipboard():
-            return False
-        handle = k32.GlobalAlloc(GMEM_MOVEABLE, len(buf))
-        if not handle:
-            return False
-        pointer = k32.GlobalLock(handle)
-        if not pointer:
-            k32.GlobalFree(handle)
-            return False
-        ctypes.memmove(pointer, buf, len(buf))
-        k32.GlobalUnlock(handle)
-        if not u32.SetClipboardData(CF_UNICODETEXT, handle):
-            k32.GlobalFree(handle)
-            return False
-        return True
-    finally:
-        u32.CloseClipboard()
-
-
 class RecipientPicker:
     """Search or browse the directory without leaving the share window."""
 
@@ -99,47 +55,49 @@ class RecipientPicker:
         self.loaded = set()
         self.search_generation = 0
         self.win = tk.Toplevel(parent.root)
+        px = partial(pixels, self.win)
         self.win.title("添加用户或部门")
-        self.win.geometry("590x430")
-        self.win.minsize(460, 340)
         self.win.transient(parent.root)
-        self.win.grab_set()
-        box = ttk.Frame(self.win, padding=12)
+        box = ttk.Frame(self.win, padding=px(12))
         box.pack(fill="both", expand=True)
         self.tabs = ttk.Notebook(box)
         self.tabs.pack(fill="both", expand=True)
-        search_tab = ttk.Frame(self.tabs, padding=8)
-        self.directory_tab = ttk.Frame(self.tabs, padding=8)
+        search_tab = ttk.Frame(self.tabs, padding=px(8))
+        self.directory_tab = ttk.Frame(self.tabs, padding=px(8))
         self.tabs.add(search_tab, text="搜索")
         self.tabs.add(self.directory_tab, text="部门树")
         self.tabs.bind("<<NotebookTabChanged>>", self._load_directory)
         form = ttk.Frame(search_tab)
-        form.pack(fill="x", pady=(0, 6))
+        form.pack(fill="x", pady=(0, px(6)))
         self.query = ttk.Entry(form)
-        self.query.pack(side="left", fill="x", expand=True, padx=(0, 7))
+        self.query.pack(side="left", fill="x", expand=True, padx=(0, px(7)))
         self.query.bind("<Return>", lambda event: self._search())
         ttk.Button(form, text="搜索", command=self._search).pack(side="right")
         self.results = self._tree(search_tab)
         self.directory = self._tree(self.directory_tab)
         self.directory.bind("<<TreeviewOpen>>", self._open_department)
-        self.status = ttk.Label(box, wraplength=540)
-        self.status.pack(fill="x", pady=(8, 0))
+        self.status = ttk.Label(box)
+        follow_width(self.status, px(540))
+        self.status.pack(fill="x", pady=(px(8), 0))
         buttons = ttk.Frame(box)
-        buttons.pack(fill="x", pady=(6, 0))
+        buttons.pack(fill="x", pady=(px(6), 0))
         ttk.Button(buttons, text="添加所选", command=self._add).pack(side="left")
         ttk.Button(buttons, text="关闭", command=self.win.destroy).pack(side="right")
+        size_window(self.win, size=(590, 430), minimum=(460, 340))
+        self.win.grab_set()
         self.query.focus_set()
 
     def _tree(self, box):
+        px = partial(pixels, self.win)
         row = ttk.Frame(box)
         row.pack(fill="both", expand=True)
         tree = ttk.Treeview(row, columns=("kind", "account"), show="tree headings", selectmode="extended")
         tree.heading("#0", text="名称")
         tree.heading("kind", text="类型")
         tree.heading("account", text="账号 / 部门")
-        tree.column("#0", width=240)
-        tree.column("kind", width=70, stretch=False)
-        tree.column("account", width=160)
+        tree.column("#0", width=px(240))
+        tree.column("kind", width=px(70), stretch=False)
+        tree.column("account", width=px(160))
         scroll = ttk.Scrollbar(row, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
@@ -265,37 +223,37 @@ class ShareDialog:
         self.submit(self._load_account, self._account_ready, self._init_error)
 
     def _build(self):
+        px = partial(pixels, self.root)
         self.root.title("PanshFS 分享")
-        self.root.geometry("690x490")
-        self.root.minsize(628, 455)
-        self.root.iconbitmap(str(paths.resource_path("panshfs.ico")))
         self.root.protocol("WM_DELETE_WINDOW", self._close)
-        body = ttk.Frame(self.root, padding=12)
+        body = ttk.Frame(self.root, padding=px(12))
         body.pack(fill="both", expand=True)
-        target = ttk.LabelFrame(body, text="分享对象", padding=8)
+        target = ttk.LabelFrame(body, text="分享对象", padding=px(8))
         target.pack(fill="x")
         target.columnconfigure(0, weight=1)
         self.path_entry = ttk.Entry(target, textvariable=self.path)
         self.path_entry.grid(row=0, column=0, sticky="ew")
         self.path_entry.bind("<Return>", lambda event: self._resolve_path())
         self.file_button = ttk.Button(target, text="选文件…", command=lambda: self._pick(False))
-        self.file_button.grid(row=0, column=1, padx=(6, 0))
+        self.file_button.grid(row=0, column=1, padx=(px(6), 0))
         self.folder_button = ttk.Button(target, text="选文件夹…", command=lambda: self._pick(True))
-        self.folder_button.grid(row=0, column=2, padx=(6, 0))
-        ttk.Label(target, textvariable=self.target_text, wraplength=600).grid(row=1, columnspan=3, sticky="w", pady=(6, 0))
+        self.folder_button.grid(row=0, column=2, padx=(px(6), 0))
+        target_label = ttk.Label(target, textvariable=self.target_text)
+        follow_width(target_label, px(565))
+        target_label.grid(row=1, columnspan=3, sticky="ew", pady=(px(6), 0))
         mode_row = ttk.Frame(body)
-        mode_row.pack(fill="x", pady=(10, 5))
+        mode_row.pack(fill="x", pady=(px(10), px(5)))
         self.anon_radio = ttk.Radiobutton(mode_row, text="外部链接", value="anonymous", variable=self.mode, command=self._change_mode)
         self.real_radio = ttk.Radiobutton(mode_row, text="指定用户 / 部门", value="realname", variable=self.mode, command=self._change_mode)
         self.anon_radio.pack(side="left")
-        self.real_radio.pack(side="left", padx=15)
+        self.real_radio.pack(side="left", padx=px(15))
         expiry = ttk.Frame(body)
-        expiry.pack(fill="x", pady=(3, 8))
-        ttk.Label(expiry, text="有效期").pack(side="left", padx=(0, 7))
+        expiry.pack(fill="x", pady=(px(3), px(8)))
+        ttk.Label(expiry, text="有效期").pack(side="left", padx=(0, px(7)))
         self.expiry_buttons = []
         for title, value in (("1 天", "1"), ("7 天", "7"), ("30 天", "30"), ("永久", "permanent"), ("自定义", "custom")):
             radio = ttk.Radiobutton(expiry, text=title, value=value, variable=self.expiry, command=self._update_date)
-            radio.pack(side="left", padx=(0, 7))
+            radio.pack(side="left", padx=(0, px(7)))
             self.expiry_buttons.append(radio)
         self.date_entry = ttk.Entry(expiry, textvariable=self.custom_date, width=13)
         self.date_entry.pack(side="left")
@@ -305,45 +263,50 @@ class ShareDialog:
         self._build_anonymous()
         self._build_recipients()
         result = ttk.Frame(body)
-        result.pack(fill="x", pady=(9, 0))
+        result.pack(fill="x", pady=(px(9), 0))
         ttk.Label(result, text="链接").pack(side="left")
-        ttk.Entry(result, state="readonly", textvariable=self.url).pack(side="left", fill="x", expand=True, padx=6)
+        ttk.Entry(result, state="readonly", textvariable=self.url).pack(side="left", fill="x", expand=True, padx=px(6))
         self.copy_button = ttk.Button(result, text="复制", command=self._copy, state="disabled")
         self.copy_button.pack(side="right")
-        ttk.Label(body, textvariable=self.status, wraplength=600).pack(fill="x", pady=(7, 4))
+        status = ttk.Label(body, textvariable=self.status)
+        follow_width(status, px(565))
+        status.pack(fill="x", pady=(px(7), px(4)))
         actions = ttk.Frame(body)
         actions.pack(fill="x")
         self.create_button = ttk.Button(actions, text="生成链接", command=self._create, state="disabled")
         self.create_button.pack(side="left")
         self.retry_button = ttk.Button(actions, text="重新检测", command=self._retry, state="disabled")
-        self.retry_button.pack(side="left", padx=6)
+        self.retry_button.pack(side="left", padx=px(6))
         self.settings_button = ttk.Button(actions, text="加密设置…", command=self._open_settings)
         self.settings_button.pack(side="left")
         ttk.Button(actions, text="关闭", command=self._close).pack(side="right")
         self._change_mode()
+        size_window(self.root, size=(690, 490), minimum=(628, 455))
 
     def _build_anonymous(self):
-        self.anon_box = ttk.LabelFrame(self.options, text="外链权限", padding=8)
+        px = partial(pixels, self.root)
+        self.anon_box = ttk.LabelFrame(self.options, text="外链权限", padding=px(8))
         pin_row = ttk.Frame(self.anon_box)
         pin_row.pack(fill="x")
         self.pin_label = ttk.Label(pin_row, text="提取码")
         self.pin_label.pack(side="left")
         validate = (self.root.register(lambda text: not text or text.isascii() and text.isdecimal()), "%P")
         self.pin_entry = ttk.Entry(pin_row, textvariable=self.pin, validate="key", validatecommand=validate, width=17)
-        self.pin_entry.pack(side="left", padx=8)
+        self.pin_entry.pack(side="left", padx=px(8))
         ttk.Label(pin_row, text="至少 4 位数字").pack(side="left")
         perms = ttk.Frame(self.anon_box)
-        perms.pack(fill="x", pady=(10, 2))
+        perms.pack(fill="x", pady=(px(10), px(2)))
         self.preview_box = ttk.Checkbutton(perms, text="预览", variable=self.preview)
         self.download_box = ttk.Checkbutton(perms, text="下载", variable=self.download)
         self.upload_box = ttk.Checkbutton(perms, text="允许上传到文件夹", variable=self.upload)
         for widget in (self.preview_box, self.download_box, self.upload_box):
-            widget.pack(side="left", padx=(0, 13))
+            widget.pack(side="left", padx=(0, px(13)))
         self.upload_hint = ttk.Label(self.anon_box)
         self.upload_hint.pack(anchor="w")
 
     def _build_recipients(self):
-        self.real_box = ttk.LabelFrame(self.options, text="常用接收者", padding=8)
+        px = partial(pixels, self.root)
+        self.real_box = ttk.LabelFrame(self.options, text="常用接收者", padding=px(8))
         self.real_box.columnconfigure(0, weight=3)
         self.real_box.columnconfigure(1, weight=2)
         self.real_box.rowconfigure(0, weight=1)
@@ -353,26 +316,26 @@ class ShareDialog:
                                        selectmode="browse")
         self.people_tree.heading("person", text="用户 / 部门")
         self.people_tree.heading("permission", text="本次权限")
-        self.people_tree.column("person", minwidth=95, width=175)
-        self.people_tree.column("permission", minwidth=80, width=105)
+        self.people_tree.column("person", minwidth=px(95), width=px(175))
+        self.people_tree.column("permission", minwidth=px(80), width=px(105))
         scroll = ttk.Scrollbar(list_row, orient="vertical", command=self.people_tree.yview)
         self.people_tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.people_tree.pack(side="left", fill="both", expand=True)
         self.people_tree.bind("<<TreeviewSelect>>", self._show_person)
-        details = ttk.Frame(self.real_box, padding=(12, 2, 2, 0))
+        details = ttk.Frame(self.real_box, padding=(px(12), px(2), px(2), 0))
         details.grid(row=0, column=1, sticky="new")
-        self.person_label = ttk.Label(details, text="选择左侧接收者", wraplength=200)
-        self.person_label.pack(fill="x", pady=(0, 7))
+        self.person_label = ttk.Label(details, text="选择左侧接收者", wraplength=px(200))
+        self.person_label.pack(fill="x", pady=(0, px(7)))
         self.person_permission = ttk.Combobox(details, state="disabled", width=14)
         self.person_permission.pack(fill="x")
         self.person_permission.bind("<<ComboboxSelected>>", self._change_permission)
         buttons = ttk.Frame(self.real_box)
-        buttons.grid(row=1, columnspan=2, sticky="ew", pady=(6, 0))
+        buttons.grid(row=1, columnspan=2, sticky="ew", pady=(px(6), 0))
         self.add_button = ttk.Button(buttons, text="添加用户 / 部门…", command=self._add_dialog)
         self.add_button.pack(side="left")
         self.remove_button = ttk.Button(buttons, text="从常用列表移除", command=self._remove_contact)
-        self.remove_button.pack(side="left", padx=6)
+        self.remove_button.pack(side="left", padx=px(6))
 
     def submit(self, work, done, failed=None):
         def background():
@@ -496,10 +459,11 @@ class ShareDialog:
         self._sync_controls()
 
     def _update_date(self):
+        px = partial(pixels, self.root)
         custom = self.expiry.get() == "custom"
         self.date_entry.configure(state="normal" if custom and not self.busy else "disabled")
         if custom:
-            self.date_hint.pack(side="left", padx=6)
+            self.date_hint.pack(side="left", padx=px(6))
         else:
             self.date_hint.pack_forget()
 
@@ -763,7 +727,7 @@ def main(argv=None):
     parser.add_argument("--source", default="explorer")
     args = parser.parse_args(argv)
     paths.configure_logging("share")
-    root = tk.Tk()
+    root = create_root()
     ShareDialog(root, initial_path=args.path)
     root.mainloop()
 

@@ -9,7 +9,7 @@ import httpx
 import pansh_share as ps
 from pansh_keys import KeyStore, random_key_text
 from pansh_names import encrypted_name, file_view_names
-from share_contacts import ShareContacts
+from pansh_ui.share_contacts import ShareContacts
 
 
 class Cloud:

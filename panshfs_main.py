@@ -55,29 +55,29 @@ def main(argv=None) -> int:
         return run()
 
     if args.share is not None:
-        from share_dialog import main as run
+        from pansh_ui.share_dialog import main as run
         run([args.share, "--source", args.source or "explorer"])
         return 0
 
     if args.link_dl is not None:
-        from link_download_dialog import main as run
+        from pansh_ui.link_download_dialog import main as run
         run([args.link_dl] if args.link_dl else [])
         return 0
 
     if args.keys or args.add_key_for:
-        from keys_dialog import main as run
+        from pansh_ui.keys_dialog import main as run
 
         run(add_for=args.add_key_for)
         return 0
 
     if args.file_crypto or args.open_encrypted or args.encrypt or args.decrypt:
-        from file_crypto_dialog import main as run
+        from pansh_ui.file_crypto_dialog import main as run
         run(args.file_crypto or args.open_encrypted or args.encrypt or args.decrypt,
             open_encrypted=bool(args.open_encrypted), prefer_plain=bool(args.decrypt))
         return 0
 
     if args.login:
-        from login_dialog import main as run
+        from pansh_ui.login_dialog import main as run
         run([])
         return 0
 

@@ -1,13 +1,14 @@
 param(
-    [string]$Python = (Join-Path $PSScriptRoot '.venv\Scripts\python.exe'),
+    [string]$Python = (Join-Path (Split-Path -Parent $PSScriptRoot) '.venv\Scripts\python.exe'),
     [switch]$SignForLocalTesting
 )
 
 $ErrorActionPreference = 'Stop'
-$src = Join-Path $PSScriptRoot 'shell'
-$work = Join-Path $PSScriptRoot 'build\explorer'
+$root = Split-Path -Parent $PSScriptRoot
+$src = Join-Path $root 'shell'
+$work = Join-Path $root 'build\explorer'
 $package = Join-Path $work 'package'
-$destination = Join-Path $PSScriptRoot 'dist\explorer'
+$destination = Join-Path $root 'dist\explorer'
 New-Item -ItemType Directory -Force $work, $package, $destination | Out-Null
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -20,7 +21,7 @@ if (!$sdk) { throw 'Install the Windows SDK packaging tools.' }
 
 & $Python (Join-Path $src 'make_assets.py') $package
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the Explorer assets.' }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'panshfs.ico') -Destination $work -Force
+Copy-Item -LiteralPath (Join-Path $root 'panshfs.ico') -Destination $work -Force
 Copy-Item -LiteralPath (Join-Path $work 'unlocked-corner.ico') -Destination $destination -Force
 Copy-Item -LiteralPath (Join-Path $src 'AppxManifest.xml') -Destination $package -Force
 

@@ -5,14 +5,16 @@ prompt is involved. On success the credential file is written and the caller
 can retry the mount/share operation.
 """
 import argparse
-import ctypes
 import queue
 import threading
 import tkinter as tk
+from functools import partial
 from tkinter import ttk
 
 import pansh_auth
-from pansh_paths import configure_logging, resource_path
+from pansh_paths import configure_logging
+
+from .window import create_root, pixels, size_window
 
 LOG = configure_logging("login")
 
@@ -20,37 +22,31 @@ LOG = configure_logging("login")
 class LoginDialog:
     def __init__(self, root: tk.Tk):
         self.root = root
+        px = partial(pixels, root)
         self._q: queue.Queue = queue.Queue()
         self._busy = False
 
         root.title("PanshFS 登录")
-        root.geometry("460x300")
-        root.minsize(420, 280)
-        try:
-            root.iconbitmap(str(resource_path("panshfs.ico")))
-        except Exception:
-            pass
-
-        frame = ttk.Frame(root, padding=16)
+        frame = ttk.Frame(root, padding=px(16))
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="同济 AnyShare 账号", font=("", 12, "bold")).pack(anchor="w")
         ttk.Label(
             frame,
             text="PanshFS 直接用你的账号登录；密码只用 RSA 加密后发送，不会明文保存。",
             foreground="#555",
-            wraplength=410,
-        ).pack(anchor="w", pady=(4, 12))
+            wraplength=px(410),
+        ).pack(anchor="w", pady=(px(4), px(12)))
 
         form = ttk.Frame(frame)
         form.pack(fill="x")
-        ttk.Label(form, text="账号").grid(row=0, column=0, sticky="w", pady=4)
+        ttk.Label(form, text="账号").grid(row=0, column=0, sticky="w", pady=px(4))
         self.user_var = tk.StringVar(value=pansh_auth.username() or "")
         self.user_entry = ttk.Entry(form, textvariable=self.user_var)
-        self.user_entry.grid(row=0, column=1, sticky="ew", padx=8, pady=4)
-        ttk.Label(form, text="密码").grid(row=1, column=0, sticky="w", pady=4)
+        self.user_entry.grid(row=0, column=1, sticky="ew", padx=px(8), pady=px(4))
+        ttk.Label(form, text="密码").grid(row=1, column=0, sticky="w", pady=px(4))
         self.pass_var = tk.StringVar()
         self.pass_entry = ttk.Entry(form, textvariable=self.pass_var, show="*")
-        self.pass_entry.grid(row=1, column=1, sticky="ew", padx=8, pady=4)
+        self.pass_entry.grid(row=1, column=1, sticky="ew", padx=px(8), pady=px(4))
         form.columnconfigure(1, weight=1)
 
         self.remember = tk.BooleanVar(value=True)
@@ -58,18 +54,19 @@ class LoginDialog:
             frame,
             text="记住密码（RSA 加密存储，用于自动续期）",
             variable=self.remember,
-        ).pack(anchor="w", pady=(8, 0))
+        ).pack(anchor="w", pady=(px(8), 0))
 
         self.status_var = tk.StringVar(value="")
         ttk.Label(
-            frame, textvariable=self.status_var, foreground="#b00020", wraplength=410
-        ).pack(anchor="w", pady=(8, 0))
+            frame, textvariable=self.status_var, foreground="#b00020", wraplength=px(410)
+        ).pack(anchor="w", pady=(px(8), 0))
 
         buttons = ttk.Frame(frame)
-        buttons.pack(fill="x", pady=(12, 0))
+        buttons.pack(fill="x", pady=(px(12), 0))
         self.login_btn = ttk.Button(buttons, text="登录", command=self._login)
         self.login_btn.pack(side="left")
         ttk.Button(buttons, text="取消", command=self.root.destroy).pack(side="right")
+        size_window(root, size=(460, 300), minimum=(420, 280))
 
         root.bind("<Return>", lambda _event: self._login())
         root.after(100, self._poll)
@@ -137,14 +134,7 @@ def main(argv=None) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", default=pansh_auth.PROFILE)
     parser.parse_args([] if argv is None else argv)
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
-    root = tk.Tk()
+    root = create_root()
     LoginDialog(root)
     root.mainloop()
 

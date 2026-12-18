@@ -282,9 +282,11 @@ def exit_tray(icon, item=None) -> None:
     _start_transition(stop, icon)
 
 
-def make_icon() -> Image.Image:
+def make_icon(size: int) -> Image.Image:
     try:
-        return Image.open(pansh_paths.resource_path("panshfs.ico")).convert("RGBA")
+        with Image.open(pansh_paths.resource_path("panshfs.ico")) as icon:
+            frame = min(icon.ico.sizes(), key=lambda extent: (extent[0] < size, abs(extent[0] - size)))
+            return icon.ico.getimage(frame).convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
     except Exception:
         image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         draw = ImageDraw.Draw(image)
@@ -294,7 +296,7 @@ def make_icon() -> Image.Image:
         except OSError:
             font = ImageFont.load_default()
         draw.text((21, 10), "P", fill=(255, 255, 255, 255), font=font)
-        return image
+        return image.resize((size, size), Image.Resampling.LANCZOS)
 
 
 class TrayIcon(pystray.Icon):
@@ -305,8 +307,14 @@ class TrayIcon(pystray.Icon):
             self.update_menu()
         super()._on_notify(wparam, lparam)
 
+    def _on_display_change(self, wparam, lparam):
+        if self.visible:
+            self.icon = make_icon(ctypes.windll.user32.GetSystemMetrics(49))  # SM_CXSMICON
+        super()._on_display_change(wparam, lparam)
+
 
 def main() -> None:
+    ctypes.windll.user32.SetProcessDPIAware()
     kernel = ctypes.windll.kernel32
     kernel.CreateMutexW.restype = ctypes.c_void_p
     mutex = kernel.CreateMutexW(None, False, ctypes.c_wchar_p("PanshFS_Tray"))
@@ -335,7 +343,7 @@ def main() -> None:
         pystray.MenuItem("清空缓存", clear_cache),
         pystray.MenuItem("退出", exit_tray),
     )
-    icon = TrayIcon("panshfs", make_icon(), f"PanshFS ({MOUNT})", menu)
+    icon = TrayIcon("panshfs", make_icon(ctypes.windll.user32.GetSystemMetrics(49)), f"PanshFS ({MOUNT})", menu)
 
     def watch_exit():
         while not settings.stop.is_set():

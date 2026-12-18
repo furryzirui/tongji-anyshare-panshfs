@@ -4,16 +4,16 @@
 )
 $ErrorActionPreference = "Stop"
 
-$root = $PSScriptRoot
-$script = Join-Path $root "share_dialog.py"
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$script = Join-Path $root 'panshfs_main.py'
 $ico = Join-Path $root "panshfs.ico"
 
 $python = (Get-Command python.exe).Source
 $pythonw = Join-Path (Split-Path $python) "pythonw.exe"
 if (-not (Test-Path $pythonw)) { $pythonw = $python }
-if (-not (Test-Path $ico)) { & $python (Join-Path $root "make_icon.py") | Out-Null }
+if (-not (Test-Path $ico)) { & $python (Join-Path $PSScriptRoot 'make_icon.py') | Out-Null }
 
-$cmd = '"' + $pythonw + '" "' + $script + '" "%1"'
+$cmd = '"' + $pythonw + '" "' + $script + '" --mount "' + $Mount + '" --share "%1"'
 $iconValue = if (Test-Path $ico) { '"' + $ico + '"' } else { '"' + $pythonw + '",0' }
 $applies = 'System.ItemPathDisplay:~<"' + $Mount + '"'
 

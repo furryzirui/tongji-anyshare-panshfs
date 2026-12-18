@@ -1,10 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_all, collect_data_files
 
+root = Path(SPECPATH).resolve().parent
+icon = str(root / "panshfs.ico")
 pansh_datas, pansh_bins, pansh_hidden = collect_all("pansh")
 wf_datas, wf_bins, wf_hidden = collect_all("winfspy", filter_submodules=lambda name: not name.startswith("winfspy.tests"))
 
-datas = [("panshfs.ico", ".")] + pansh_datas + wf_datas + collect_data_files("certifi")
+datas = [(icon, ".")] + pansh_datas + wf_datas + collect_data_files("certifi")
 binaries = pansh_bins + wf_bins
 hiddenimports = pansh_hidden + wf_hidden + [
     "_cffi_backend",
@@ -16,8 +20,8 @@ hiddenimports = pansh_hidden + wf_hidden + [
 ]
 
 a = Analysis(
-    ["panshfs_main.py"],
-    pathex=["."],
+    [str(root / "panshfs_main.py")],
+    pathex=[str(root)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
@@ -38,7 +42,8 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
-    icon="panshfs.ico",
+    icon=icon,
+    manifest=str(Path(SPECPATH) / "panshfs.manifest"),
 )
 coll = COLLECT(
     exe,

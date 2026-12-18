@@ -1,7 +1,7 @@
 param([switch]$Uninstall)
 
 $ErrorActionPreference = 'Stop'
-$root = Join-Path $PSScriptRoot 'dist\explorer'
+$root = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\explorer'
 $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $mode = if ($Uninstall) { ' -Remove' } else { '' }
 

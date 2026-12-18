@@ -81,20 +81,22 @@ py -3.11 -m venv .venv
 .\build.ps1
 ```
 
-The build produces `dist\PanshFS-Setup-0.3.5-Preview-x64.exe`. Setup installs to `%LOCALAPPDATA%\Programs\PanshFS Test` and retains the existing login and key store. Start the app from the installer or the **PanshFS 测试版** Start shortcut. Reopen Explorer windows that were open during setup if the menu or property tab has not refreshed.
+The build produces `dist\PanshFS-Setup-0.3.6-Preview-x64.exe`. Setup installs to `%LOCALAPPDATA%\Programs\PanshFS Test` and retains the existing login and key store. Start the app from the installer or the **PanshFS 测试版** Start shortcut. Restart Windows Explorer if it still displays the previous unlock badge.
 
-To run directly from source, use `.venv\Scripts\python.exe panshfs_main.py --tray`. The Windows 11 menu uses the deployed app and shell extension. Use `.\install-explorer.ps1 -Uninstall` to unregister that extension.
+To run directly from source, use `.venv\Scripts\python.exe panshfs_main.py --tray`. The Windows 11 menu uses the deployed app and shell extension. Use `.\packaging\install-explorer.ps1 -Uninstall` to unregister that extension.
 
 ## Development
 
 | File | Role |
 | --- | --- |
 | `panshfs.py` | WinFsp drive and upload policy |
-| `pansh_keys.py`, `keys_dialog.py` | Local key store and encryption settings |
+| `pansh_keys.py` | Local key store |
 | `pansh_crypt.py`, `pansh_content.py` | Chunked encryption, ciphertext recognition, and key matching |
 | `pansh_share_crypt.py`, `pansh_manifests.py` | Encrypted sharing and reads after transfer |
-| `pansh_file_operations.py`, `file_crypto_dialog.py` | Explicit encryption, key changes, and decryption |
+| `pansh_file_operations.py` | Explicit encryption, key changes, and decryption |
+| `pansh_ui/` | Desktop dialogs, DPI-aware layout, and clipboard utilities |
 | `panshfs_tray.py`, `shell/` | Tray, Windows 11 context menu, and file property page |
+| `packaging/` | Build configuration, deployment scripts, and legacy tools |
 
 ## Branding
 

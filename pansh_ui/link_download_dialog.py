@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+from functools import partial
 import uuid
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -25,6 +26,8 @@ import pansh_link as pl
 import pansh_notify
 import pansh_share_crypt as psc
 from pansh_manifests import is_manifest
+
+from .window import create_root, follow_width, pixels, size_window
 
 CHECKED = "☑"
 UNCHECKED = "☐"
@@ -61,7 +64,6 @@ def _clipboard_text(root: tk.Misc | None = None) -> str:
         except Exception:
             pass
     try:
-        import ctypes
         u32 = ctypes.windll.user32
         k32 = ctypes.windll.kernel32
         CF_UNICODETEXT = 13
@@ -138,49 +140,46 @@ class LinkDownloadDialog:
     # ---------- UI ----------
 
     def _build(self) -> None:
+        px = partial(pixels, self.root)
         root = self.root
         root.title("PanshFS 分享链接下载")
-        root.geometry("820x680")
-        root.minsize(760, 600)
-        try:
-            root.iconbitmap(str(pansh_paths.resource_path("panshfs.ico")))
-        except Exception:
-            pass
-
-        main = ttk.Frame(root, padding=12)
+        main = ttk.Frame(root, padding=px(12))
         main.pack(fill="both", expand=True)
 
-        top = ttk.LabelFrame(main, text="分享链接", padding=8)
+        top = ttk.LabelFrame(main, text="分享链接", padding=px(8))
         top.pack(fill="x")
         top.columnconfigure(1, weight=1)
 
         ttk.Label(top, text="链接").grid(row=0, column=0, sticky="w")
         self.url_entry = ttk.Entry(top, textvariable=self.url_var)
-        self.url_entry.grid(row=0, column=1, sticky="ew", padx=6)
+        self.url_entry.grid(row=0, column=1, sticky="ew", padx=px(6))
         self.paste_btn = ttk.Button(top, text="从剪贴板", command=self._paste_clipboard)
         self.paste_btn.grid(row=0, column=2, sticky="w")
 
         self.password_label = ttk.Label(top, text="访问密码")
         self.password_entry = ttk.Entry(top, textvariable=self.password_var, show="*")
-        self.password_label.grid(row=1, column=0, sticky="w", pady=(6, 0))
-        self.password_entry.grid(row=1, column=1, sticky="ew", padx=6, pady=(6, 0))
+        self.password_label.grid(row=1, column=0, sticky="w", pady=(px(6), 0))
+        self.password_entry.grid(row=1, column=1, sticky="ew", padx=px(6), pady=(px(6), 0))
         self.password_label.grid_remove()
         self.password_entry.grid_remove()
 
         self.crypto_label = ttk.Label(top, text="加密分享密码")
         self.crypto_entry = ttk.Entry(top, textvariable=self.crypto_var, show="*")
-        self.crypto_label.grid(row=2, column=0, sticky="w", pady=(6, 0))
-        self.crypto_entry.grid(row=2, column=1, sticky="ew", padx=6, pady=(6, 0))
+        self.crypto_label.grid(row=2, column=0, sticky="w", pady=(px(6), 0))
+        self.crypto_entry.grid(row=2, column=1, sticky="ew", padx=px(6), pady=(px(6), 0))
         self.crypto_label.grid_remove()
         self.crypto_entry.grid_remove()
 
         self.parse_btn = ttk.Button(top, text="解析", command=self._parse)
-        self.parse_btn.grid(row=0, column=3, rowspan=3, sticky="ns", padx=(6, 0))
+        self.parse_btn.grid(row=0, column=3, rowspan=3, sticky="ns", padx=(px(6), 0))
 
-        self.info_label = ttk.Label(main, textvariable=self.info_var, wraplength=760)
-        self.info_label.pack(fill="x", pady=(8, 4))
+        self.info_label = ttk.Label(main, textvariable=self.info_var)
+        follow_width(self.info_label, px(760))
+        self.info_label.pack(fill="x", pady=(px(8), px(4)))
 
-        files = ttk.LabelFrame(main, text="文件", padding=8)
+        fixed = ttk.Frame(main)
+        fixed.pack(side="bottom", fill="x")
+        files = ttk.LabelFrame(main, text="文件", padding=px(8))
         files.pack(fill="both", expand=True)
         files.rowconfigure(0, weight=1)
         files.columnconfigure(0, weight=1)
@@ -190,9 +189,9 @@ class LinkDownloadDialog:
         self.tree.heading("name", text="文件")
         self.tree.heading("size", text="大小")
         self.tree.heading("sel", text="选择")
-        self.tree.column("name", width=500, anchor="w")
-        self.tree.column("size", width=110, anchor="e")
-        self.tree.column("sel", width=60, anchor="center")
+        self.tree.column("name", width=px(500), anchor="w")
+        self.tree.column("size", width=px(110), anchor="e")
+        self.tree.column("sel", width=px(60), anchor="center")
         self.tree.grid(row=0, column=0, sticky="nsew")
         sb = ttk.Scrollbar(files, orient="vertical", command=self.tree.yview)
         sb.grid(row=0, column=1, sticky="ns")
@@ -200,36 +199,38 @@ class LinkDownloadDialog:
         self.tree.bind("<Button-1>", self._on_tree_click)
 
         btns = ttk.Frame(files)
-        btns.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        btns.grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
         ttk.Button(btns, text="全选", command=lambda: self._set_all(True)).pack(side="left")
-        ttk.Button(btns, text="全不选", command=lambda: self._set_all(False)).pack(side="left", padx=6)
+        ttk.Button(btns, text="全不选", command=lambda: self._set_all(False)).pack(side="left", padx=px(6))
 
-        dest = ttk.LabelFrame(main, text="保存到", padding=8)
-        dest.pack(fill="x", pady=(8, 0))
+        dest = ttk.LabelFrame(fixed, text="保存到", padding=px(8))
+        dest.pack(fill="x", pady=(px(8), 0))
         dest.columnconfigure(0, weight=1)
         ttk.Entry(dest, textvariable=self.dest_var).grid(row=0, column=0, sticky="ew")
-        ttk.Button(dest, text="浏览…", command=self._browse).grid(row=0, column=1, padx=(6, 0))
-        ttk.Label(dest, text="重名时").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Button(dest, text="浏览…", command=self._browse).grid(row=0, column=1, padx=(px(6), 0))
+        ttk.Label(dest, text="重名时").grid(row=1, column=0, sticky="w", pady=(px(6), 0))
         ttk.Combobox(dest, textvariable=self.conflict_var, state="readonly", width=12,
-                     values=("自动改名", "覆盖", "跳过")).grid(row=1, column=0, sticky="w", pady=(6, 0), padx=(70, 0))
+                     values=("自动改名", "覆盖", "跳过")).grid(row=1, column=0, sticky="w", pady=(px(6), 0), padx=(px(70), 0))
 
-        prog = ttk.Frame(main)
-        prog.pack(fill="x", pady=(10, 0))
+        prog = ttk.Frame(fixed)
+        prog.pack(fill="x", pady=(px(10), 0))
         self.progress = ttk.Progressbar(prog, variable=self.progress_var, maximum=1000)
         self.progress.pack(fill="x")
         self.status_label = ttk.Label(prog, textvariable=self.status_var)
-        self.status_label.pack(fill="x", pady=(4, 0))
+        follow_width(self.status_label, px(760))
+        self.status_label.pack(fill="x", pady=(px(4), 0))
 
-        bottom = ttk.Frame(main)
-        bottom.pack(fill="x", pady=(10, 0))
+        bottom = ttk.Frame(fixed)
+        bottom.pack(fill="x", pady=(px(10), 0))
         self.start_btn = ttk.Button(bottom, text="开始下载", command=self._start)
         self.start_btn.pack(side="left")
         self.cancel_btn = ttk.Button(bottom, text="取消", command=self._cancel_download,
                                      state="disabled")
-        self.cancel_btn.pack(side="left", padx=6)
+        self.cancel_btn.pack(side="left", padx=px(6))
         self.open_btn = ttk.Button(bottom, text="打开文件夹", command=self._open_folder,
                                    state="disabled")
         self.open_btn.pack(side="right")
+        size_window(root, size=(820, 680), minimum=(720, 480))
 
     def _prefill_clipboard(self) -> None:
         if self.url_var.get().strip():
@@ -835,18 +836,11 @@ def main(argv=None) -> None:
     parser.add_argument("url", nargs="?", default="")
     args = parser.parse_args(argv)
 
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
 
     pansh_paths.ensure_dirs()
     pansh_paths.configure_logging("link_dl")
 
-    root = tk.Tk()
+    root = create_root()
 
     def report_callback_exception(exc, value, tb):
         logging.error("Tk callback error", exc_info=(exc, value, tb))

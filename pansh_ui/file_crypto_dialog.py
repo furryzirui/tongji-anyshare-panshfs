@@ -4,6 +4,7 @@ import queue
 import subprocess
 import threading
 import tkinter as tk
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from tkinter import filedialog, messagebox, ttk
@@ -21,10 +22,13 @@ from pansh_content import match_saved_keys
 from pansh_manifests import FolderShares, is_manifest
 from pansh_share_crypt import shared_file_header
 
+from .window import create_root, follow_width, pixels, size_window
+
 
 class FileCryptoDialog:
     def __init__(self, root: tk.Tk, path: str, *, open_encrypted: bool, prefer_plain: bool):
         self.root = root
+        px = partial(pixels, root)
         self.path = path
         self.prefer_plain = prefer_plain
         self.local_file = open_encrypted and not paths.mount_active()
@@ -38,33 +42,37 @@ class FileCryptoDialog:
         self.results = queue.Queue()
         self.log = paths.configure_logging("file-crypto")
         root.title("PanshFS 解密文件" if self.local_file else "PanshFS 文件加解密")
-        root.minsize(440, 210)
-        root.iconbitmap(str(paths.resource_path("panshfs.ico")))
         root.protocol("WM_DELETE_WINDOW", self._close)
 
-        body = ttk.Frame(root, padding=16)
+        body = ttk.Frame(root, padding=px(16))
         body.pack(fill="both", expand=True)
         self.path_display = tk.StringVar(value=path)
-        ttk.Label(body, textvariable=self.path_display, wraplength=440).pack(fill="x")
+        path_label = ttk.Label(body, textvariable=self.path_display)
+        follow_width(path_label, px(435))
+        path_label.pack(fill="x")
         self.status = tk.StringVar()
-        ttk.Label(body, textvariable=self.status, wraplength=440).pack(fill="x", pady=(8, 10))
+        status_label = ttk.Label(body, textvariable=self.status)
+        follow_width(status_label, px(435))
+        status_label.pack(fill="x", pady=(px(8), px(10)))
         self.matched = tk.StringVar()
-        self.matched_label = ttk.Label(body, textvariable=self.matched, wraplength=440)
+        self.matched_label = ttk.Label(body, textvariable=self.matched)
+        follow_width(self.matched_label, px(435))
         self.combo = ttk.Combobox(body, state="readonly", width=40)
         self.target_label = ttk.Label(body, text="解密密钥" if self.local_file else "加密方式")
         self.target_label.pack(anchor="w")
-        self.combo.pack(fill="x", pady=(4, 8))
+        self.combo.pack(fill="x", pady=(px(4), px(8)))
         self.combo.bind("<<ComboboxSelected>>", self._choice_changed)
         self.progress = ttk.Progressbar(body, mode="indeterminate")
-        self.progress.pack(fill="x", pady=(0, 12))
+        self.progress.pack(fill="x", pady=(0, px(12)))
         actions = ttk.Frame(body)
         actions.pack(fill="x")
         self.action = ttk.Button(actions, text="另存解密副本…" if self.local_file else "应用", state="disabled", command=self._apply)
         self.action.pack(side="left")
-        ttk.Button(actions, text="加密设置…", command=self._settings).pack(side="left", padx=6)
+        ttk.Button(actions, text="加密设置…", command=self._settings).pack(side="left", padx=px(6))
         self.refresh = ttk.Button(actions, text="重新检查", command=self._refresh)
         self.refresh.pack(side="left")
         ttk.Button(actions, text="关闭", command=self._close).pack(side="right")
+        size_window(root, size=(510, 285), minimum=(470, 245))
         root.after(60, self._poll)
         self._refresh()
 
@@ -145,6 +153,7 @@ class FileCryptoDialog:
         self._run(work, self._ready, "正在检查文件和可用密钥…")
 
     def _ready(self, result) -> None:
+        px = partial(pixels, self.root)
         self.item, state, self.protected = result
         self.keys = list(state.keys)
         if self.local_file:
@@ -154,7 +163,7 @@ class FileCryptoDialog:
                 self.combo.current(next((i for i, key in enumerate(self.keys) if matched and key.id == matched.key.id), 0))
                 if matched:
                     self.matched.set(f"匹配密钥：{matched.key.label()}")
-                    self.matched_label.pack(fill="x", pady=(0, 8), before=self.target_label)
+                    self.matched_label.pack(fill="x", pady=(0, px(8)), before=self.target_label)
             self.status.set("选择密钥，然后另存解密后的文件" if self.keys else "请先在加密设置中添加密钥")
             self._choice_changed()
             return
@@ -171,7 +180,7 @@ class FileCryptoDialog:
         self.success = ""
         if protected.match:
             self.matched.set(f"匹配密钥：{protected.match.key.label()}")
-            self.matched_label.pack(fill="x", pady=(0, 8), before=self.target_label)
+            self.matched_label.pack(fill="x", pady=(0, px(8)), before=self.target_label)
             if not self.prefer_plain:
                 if protected.match.owns_header:
                     selected = next(i for i, key in enumerate(self.keys, 1) if key.id == protected.match.key.id)
@@ -269,6 +278,6 @@ class FileCryptoDialog:
 
 
 def main(path: str, *, open_encrypted=False, prefer_plain=False) -> None:
-    root = tk.Tk()
+    root = create_root()
     FileCryptoDialog(root, path, open_encrypted=open_encrypted, prefer_plain=prefer_plain)
     root.mainloop()

@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$build = Join-Path $PSScriptRoot 'dist\PanshFS'
+$build = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\PanshFS'
 $source = Join-Path $build 'PanshFS.exe'
 if (!(Test-Path -LiteralPath $source)) { throw 'Build PanshFS with PyInstaller before deploying.' }
 

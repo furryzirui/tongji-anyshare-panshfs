@@ -16,15 +16,15 @@ class ExplorerBadgeTests(unittest.TestCase):
                 for size in (16, 20, 24, 32, 48, 256):
                     with self.subTest(size=size):
                         self.assertIn((size, size), icon.ico.sizes())
-                        face = icon.ico.getimage((size, size)).convert("RGBA").getchannel("A")
+                        face = icon.ico.getimage((size, size)).getchannel("A")
                         left, top, right, bottom = face.getbbox()
-                        self.assertGreaterEqual(top, size // 2 - 1)
-                        self.assertLessEqual(right, size // 2 + 1)
-                        if size == 16:
-                            # Ignore the faint antialiasing fringe when checking legibility.
+                        side = round(size * (0.66 if size <= 24 else 0.54))
+                        self.assertGreaterEqual(top, size - side)
+                        self.assertLessEqual(right, side)
+                        self.assertGreaterEqual(bottom, size - 2)
+                        if size <= 24:
                             visible = face.point(lambda alpha: 255 if alpha >= 96 else 0)
                             x0, y0, x1, y1 = visible.getbbox()
-                            self.assertGreaterEqual(x1 - x0, 7)
-                            self.assertGreaterEqual(y1 - y0, 7)
-                        self.assertLessEqual(left, 2)
-                        self.assertGreaterEqual(bottom, size - 2)
+                            self.assertLessEqual(left, 1)
+                            self.assertGreaterEqual(x1 - x0, side - 1)
+                            self.assertGreaterEqual(y1 - y0, side - 1)

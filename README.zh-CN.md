@@ -53,7 +53,7 @@ WinFsp 内核驱动  ->  PanshFS（Python，用户态）
 
 - 托盘菜单顶部显示 AnyShare 个人空间的已用容量和总容量。登录后自动挂载，退出登录时自动卸载。使用 **打开云盘** 访问盘符。
 - 在 **加密设置 → 添加密钥** 中输入密钥、粘贴完整分享信息，或随机生成密钥。列表只显示名称和遮盖后的预览。选择上传密钥后，可以启用 **新增文件自动加密**。已是 PanshFS 密文的文件会按原样上传。
-- 新加密或重新保存的密文在 AnyShare 中带 `.psfenc`。盘符匹配密钥后只在显示名中隐藏这一层后缀，读取时云端名称和版本保持原样。双击 `.psfenc` 会在 **加密设置** 中打开 **添加密钥**，已解锁文件可显示缩小的左下角徽标。原有密文在选择同一密钥并应用时可以只改云端文件名。
+- 新加密或重新保存的密文在 AnyShare 中带 `.psfenc`。盘符匹配密钥后只在显示名中隐藏这一层后缀，读取时云端名称和版本保持原样。双击 `.psfenc` 会在 **加密设置** 中打开 **添加密钥**，已解锁文件会显示左下角的开启锁徽标。原有密文在选择同一密钥并应用时可以只改云端文件名。
 - 在 Windows 11 一级右键菜单选 **PanshFS → 文件加解密**。选择密钥可加密或更换密钥，选择 **不加密** 并确认会保存明文版本。
 - 本机密钥用 Windows DPAPI 保存。删除密钥会停止自动解密相关文件，可用此前复制的密钥重新导入。旧 Vault 目录按普通目录显示，旧 Vault 管理和恢复密钥功能已移除。
 
@@ -78,20 +78,22 @@ py -3.11 -m venv .venv
 .\build.ps1
 ```
 
-构建包位于 `dist\PanshFS-Setup-0.3.5-Preview-x64.exe`。安装到 `%LOCALAPPDATA%\Programs\PanshFS Test`，沿用现有登录和本机密钥库。安装向导可直接启动应用，或从开始菜单启动 **PanshFS 测试版**。如果已打开的资源管理器窗口没有显示新菜单或属性页，重新打开该窗口。
+构建包位于 `dist\PanshFS-Setup-0.3.6-Preview-x64.exe`。安装到 `%LOCALAPPDATA%\Programs\PanshFS Test`，沿用现有登录和本机密钥库。安装向导可直接启动应用，或从开始菜单启动 **PanshFS 测试版**。如果 Windows 资源管理器仍显示旧徽标，请重新启动资源管理器。
 
-仅运行源码可使用 `.venv\Scripts\python.exe panshfs_main.py --tray`。Windows 11 一级菜单使用本地部署的应用和扩展。用 `.\install-explorer.ps1 -Uninstall` 可以移除扩展注册。
+仅运行源码可使用 `.venv\Scripts\python.exe panshfs_main.py --tray`。Windows 11 一级菜单使用本地部署的应用和扩展。用 `.\packaging\install-explorer.ps1 -Uninstall` 可以移除扩展注册。
 
 ## 开发
 
 | 文件 | 用途 |
 | --- | --- |
 | `panshfs.py` | WinFsp 文件系统及上传策略 |
-| `pansh_keys.py`、`keys_dialog.py` | 本地密钥库和加密设置 |
+| `pansh_keys.py` | 本地密钥库 |
 | `pansh_crypt.py`、`pansh_content.py` | 分块加密格式、密文识别和密钥匹配 |
 | `pansh_share_crypt.py`、`pansh_manifests.py` | 加密分享和转存后的密钥读取 |
-| `pansh_file_operations.py`、`file_crypto_dialog.py` | 加密、更换密钥和手动解密 |
+| `pansh_file_operations.py` | 加密、更换密钥和手动解密 |
+| `pansh_ui/` | 桌面对话框、DPI 布局与剪贴板工具 |
 | `panshfs_tray.py`、`shell/` | 托盘、Windows 11 一级菜单和文件属性页 |
+| `packaging/` | 打包配置、部署脚本和旧版工具 |
 
 ## 品牌
 

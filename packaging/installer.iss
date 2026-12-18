@@ -1,7 +1,8 @@
 ; Offline Windows 11 x64 preview installer.
-#define AppVersion "0.3.5"
+#define AppVersion "0.3.6"
 
 [Setup]
+SourceDir=..
 AppId={{630D8EF1-0529-40EA-BC61-B4CB2FC5EA75}
 AppName=PanshFS 测试版
 AppVersion={#AppVersion}
@@ -29,7 +30,7 @@ InfoBeforeFile=THIRD-PARTY-NOTICES.md
 VersionInfoVersion={#AppVersion}.0
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "installer-languages\ChineseSimplified.isl"
+Name: "chinesesimplified"; MessagesFile: "packaging\languages\ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked

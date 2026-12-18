@@ -20,10 +20,10 @@ $Compiler = (Resolve-Path -LiteralPath $Compiler).ProviderPath
 Push-Location $root
 try {
     if (!$SkipPyInstaller) {
-        & $Python -m PyInstaller --noconfirm --log-level WARN PanshFS.spec
+        & $Python -m PyInstaller --noconfirm --log-level WARN packaging/PanshFS.spec
         if ($LASTEXITCODE) { throw 'PyInstaller build failed.' }
     }
-    & (Join-Path $root 'build-explorer.ps1') -Python $Python -SignForLocalTesting
+    & (Join-Path $root 'packaging\build-explorer.ps1') -Python $Python -SignForLocalTesting
 
     $vendor = Join-Path $root 'vendor'
     New-Item -ItemType Directory -Path $vendor -Force | Out-Null
@@ -36,9 +36,10 @@ try {
         throw 'WinFsp MSI hash mismatch.'
     }
 
-    & $Compiler /Qp installer.iss
+    $installer = Join-Path $root 'packaging\installer.iss'
+    & $Compiler /Qp $installer
     if ($LASTEXITCODE) { throw 'Inno Setup build failed.' }
-    $version = ([regex]::Match((Get-Content -LiteralPath 'installer.iss' -Raw), '#define AppVersion "([\d.]+)"')).Groups[1].Value
+    $version = ([regex]::Match((Get-Content -LiteralPath $installer -Raw), '#define AppVersion "([\d.]+)"')).Groups[1].Value
     Get-FileHash -LiteralPath "dist\PanshFS-Setup-$version-Preview-x64.exe"
 } finally {
     Pop-Location

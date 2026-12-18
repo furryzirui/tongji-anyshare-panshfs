@@ -1,6 +1,7 @@
 """Create, import and manage local PanshFS keys."""
 import sqlite3
 import tkinter as tk
+from functools import partial
 from pathlib import PureWindowsPath
 from tkinter import messagebox, ttk
 
@@ -8,47 +9,49 @@ import pansh_paths as paths
 from pansh_crypt import CryptError
 from pansh_keys import KeyStore, random_key_text
 
+from .window import create_root, follow_width, pixels, size_window
+
 
 class KeyDialog:
     def __init__(self, root: tk.Tk, store: KeyStore):
         self.root = root
+        px = partial(pixels, root)
         self.store = store
         self.keys = {}
         self.status = tk.StringVar()
         root.title("PanshFS 加密设置")
-        root.minsize(480, 270)
-        root.geometry("560x360")
-        root.iconbitmap(str(paths.resource_path("panshfs.ico")))
-
-        body = ttk.Frame(root, padding=14)
+        body = ttk.Frame(root, padding=px(14))
         body.pack(fill="both", expand=True)
         self.auto_encrypt = tk.BooleanVar()
         ttk.Checkbutton(body, text="新增文件自动加密", variable=self.auto_encrypt,
-                        command=self._save_upload).pack(anchor="w", pady=(0, 8))
+                        command=self._save_upload).pack(anchor="w", pady=(0, px(8)))
         upload = ttk.Frame(body)
-        upload.pack(fill="x", pady=(0, 10))
+        upload.pack(fill="x", pady=(0, px(10)))
         ttk.Label(upload, text="上传密钥").pack(side="left")
         self.upload_key = ttk.Combobox(upload, state="readonly")
-        self.upload_key.pack(side="left", fill="x", expand=True, padx=(10, 0))
+        self.upload_key.pack(side="left", fill="x", expand=True, padx=(px(10), 0))
         self.upload_key.bind("<<ComboboxSelected>>", self._save_upload)
         self.upload_keys = []
-        self.tree = ttk.Treeview(body, columns=("name", "preview"), show="headings", selectmode="browse")
+        self.tree = ttk.Treeview(body, columns=("name", "preview"), height=7, show="headings", selectmode="browse")
         self.tree.heading("name", text="名称")
         self.tree.heading("preview", text="密钥预览")
-        self.tree.column("name", minwidth=125, width=210)
-        self.tree.column("preview", minwidth=145, width=255)
+        self.tree.column("name", minwidth=px(125), width=px(210))
+        self.tree.column("preview", minwidth=px(145), width=px(255))
         self.tree.pack(fill="both", expand=True)
 
         action_row = ttk.Frame(body)
-        action_row.pack(fill="x", pady=(10, 0))
+        action_row.pack(fill="x", pady=(px(10), 0))
         ttk.Button(action_row, text="添加密钥…", command=self._add).pack(side="left")
         self.copy_btn = ttk.Button(action_row, text="复制密钥…", command=self._copy, state="disabled")
-        self.copy_btn.pack(side="left", padx=6)
+        self.copy_btn.pack(side="left", padx=px(6))
         self.remove_btn = ttk.Button(action_row, text="删除密钥…", command=self._remove, state="disabled")
         self.remove_btn.pack(side="left")
-        ttk.Label(body, textvariable=self.status, wraplength=500).pack(fill="x", pady=(8, 0))
+        status = ttk.Label(body, textvariable=self.status)
+        follow_width(status, px(500))
+        status.pack(fill="x", pady=(px(8), 0))
         self.tree.bind("<<TreeviewSelect>>", self._selection_changed)
         self._refresh()
+        size_window(root, size=(560, 360), minimum=(480, 270))
 
     def _refresh(self, selected: str = "") -> None:
         state = self.store.snapshot()
@@ -92,20 +95,21 @@ class KeyDialog:
         self.remove_btn.configure(state=state)
 
     def _add(self, source: str | None = None) -> None:
+        px = partial(pixels, self.root)
         window = tk.Toplevel(self.root)
         window.title("添加密钥")
         window.transient(self.root)
         window.resizable(False, False)
-        box = ttk.Frame(window, padding=14)
+        box = ttk.Frame(window, padding=px(14))
         box.pack(fill="both", expand=True)
         if source:
-            ttk.Label(box, text=f"文件：{PureWindowsPath(source).name}", wraplength=350).pack(anchor="w", pady=(0, 8))
+            ttk.Label(box, text=f"文件：{PureWindowsPath(source).name}", wraplength=px(350)).pack(anchor="w", pady=(0, px(8)))
         ttk.Label(box, text="名称").pack(anchor="w")
         name = ttk.Entry(box, width=52)
-        name.pack(fill="x", pady=(3, 8))
+        name.pack(fill="x", pady=(px(3), px(8)))
         ttk.Label(box, text="密钥或完整分享信息").pack(anchor="w")
         value = tk.Text(box, width=49, height=4, wrap="char")
-        value.pack(fill="x", pady=(3, 8))
+        value.pack(fill="x", pady=(px(3), px(8)))
 
         def generate():
             value.delete("1.0", "end")
@@ -137,7 +141,7 @@ class KeyDialog:
         if not messagebox.askokcancel("复制到剪贴板", f"将「{key.name}」的密钥内容复制到系统剪贴板？",
                                       parent=self.root):
             return
-        from share_dialog import copy_to_clipboard
+        from .clipboard import copy_to_clipboard
 
         if copy_to_clipboard(key.export_text(), self.root.winfo_id()):
             self.status.set(f"已复制「{key.name}」")
@@ -162,7 +166,7 @@ class KeyDialog:
 
 
 def main(*, add_for: str | None = None) -> None:
-    root = tk.Tk()
+    root = create_root()
     try:
         store = KeyStore()
         try:
